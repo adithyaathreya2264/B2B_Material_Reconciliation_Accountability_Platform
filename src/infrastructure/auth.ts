@@ -8,7 +8,6 @@ import { MaterialPlatform } from "@/modules/platform/operations";
 import type { Actor } from "@/modules/platform/model";
 import { id } from "@/modules/platform/validation";
 import { cookieName, verifyPortalSession } from "./workshop-session";
-import { ConfigurationError } from "./config";
 export { cookieName, signPortalSession } from "./workshop-session";
 
 export async function platform() {
@@ -38,7 +37,7 @@ export async function workshopActor(grantId: string): Promise<Extract<Actor, { k
     await (await platform()).read(actor, async () => null);
     return actor;
   } catch (error) {
-    if (error instanceof ConfigurationError || error instanceof AppError && error.status === 503) throw error;
-    throw new AppError("ACCESS_EXPIRED", "This workshop access is unavailable. Ask the manufacturer for a new link.", 401);
+    if (error instanceof AppError && [401, 403].includes(error.status)) throw new AppError("ACCESS_EXPIRED", "This workshop access is unavailable. Ask the manufacturer for a new link.", 401);
+    throw error;
   }
 }
