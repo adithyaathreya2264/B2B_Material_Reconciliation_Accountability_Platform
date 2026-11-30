@@ -8,11 +8,19 @@ const run = randomUUID(), clerk = createClerkClient({ secretKey: process.env.CLE
 let userId: string, manufacturer: BrowserContext, app: Page;
 const reference = `UI-${run.slice(0, 8)}`, workshopName = `UI workshop ${run.slice(0, 8)}`;
 let workshopId: string;
+let checkedDialogKeyboard = false;
 type FrontendClerk = { loaded: boolean; client: { signIn: { create(input: { strategy: "ticket"; ticket: string }): Promise<{ status: string; createdSessionId: string }> } }; setActive(input: { session: string }): Promise<void> };
 
 async function confirm(page: Page, form: Locator) {
   await form.locator('button[type="submit"]').click();
   const dialog = page.getByRole("dialog"); await expect(dialog).toBeVisible();
+  if (!checkedDialogKeyboard) {
+    await expect(dialog.getByRole("button", { name: "Back to form" })).toBeFocused();
+    await page.keyboard.press("Tab"); await expect(dialog.getByRole("button", { name: "Confirm and record" })).toBeFocused();
+    await page.keyboard.press("Tab"); await expect(dialog.getByRole("button", { name: "Back to form" })).toBeFocused();
+    await page.keyboard.press("Escape"); await expect(dialog).not.toBeVisible(); await expect(form.locator('button[type="submit"]')).toBeFocused();
+    await form.locator('button[type="submit"]').click(); await expect(dialog).toBeVisible(); checkedDialogKeyboard = true;
+  }
   await dialog.getByRole("button", { name: "Confirm and record" }).click();
   await expect(dialog).not.toBeVisible();
   await expect(page.locator('form[aria-busy="true"]')).toHaveCount(0);
@@ -93,9 +101,10 @@ test("E2E-01/08: actual Clerk onboarding, workshop CRUD and draft review are usa
   await app.getByLabel("Contact person").fill("Synthetic operator"); await app.getByRole("button", { name: "Save workshop" }).click(); await expect(app.getByRole("status")).toContainText("Recorded successfully");
   await open(app, "Archive workshop"); await confirm(app, app.getByRole("form", { name: "Archive workshop" })); await expect(app.locator(".badge")).toHaveText("INACTIVE");
   await open(app, "Reactivate workshop"); await confirm(app, app.getByRole("form", { name: "Reactivate workshop" })); await expect(app.locator(".badge")).toHaveText("ACTIVE");
-  await app.goto("/challans/new"); await app.getByLabel("Challan reference", { exact: true }).fill(`${reference}-INCOMPLETE`);
+  await app.goto("/challans/new"); await app.getByLabel("Challan reference", { exact: true }).fill(`${reference}-INCOMPLETE`); await app.getByLabel("Challan date", { exact: true }).fill(""); await app.getByLabel("Actual dispatch date", { exact: true }).fill(""); await app.getByLabel("Dispatch source", { exact: true }).selectOption("");
   await app.getByRole("button", { name: "Save draft", exact: true }).click(); await expect(app).toHaveURL(/\/challans\/[\da-f-]+$/);
   await expect(app.getByRole("button", { name: "Confirm dispatch", exact: true })).toBeDisabled(); await expect(app.getByText("Complete before confirmation")).toBeVisible();
+  const incompletePath = new URL(app.url()).pathname; await app.getByRole("link", { name: "Edit draft", exact: true }).click(); await expect(app.getByLabel("Challan date", { exact: true })).toHaveValue(""); await expect(app.getByLabel("Actual dispatch date", { exact: true })).toHaveValue(""); await expect(app.getByLabel("Dispatch source", { exact: true })).toHaveValue(""); await app.goto(incompletePath);
   await confirm(app, app.getByRole("form", { name: "Discard draft" })); await expect(app.locator(".context-row")).toContainText("CANCELLED");
 });
 
@@ -142,7 +151,7 @@ test("E2E-03–05: independent mobile workshop and manufacturer complete the per
     await app.goto(challanPath); await open(app, "Record physical receipt");
     await receipt.getByLabel("Actual receipt date").fill("2026-11-05"); await receipt.getByLabel("Workshop return report").selectOption({ label: "RET-002 · 150 PCS" }); await receipt.getByLabel("Accepted quantity", { exact: true }).fill("150"); await receipt.getByLabel("Physically returned rejected quantity").fill("0"); await confirm(app, receipt);
     await expect(app.locator("#positions")).toContainText("0 PCS"); await confirm(app, app.getByRole("form", { name: "Close reconciled challan" })); await expect(app.locator(".context-row")).toContainText("CLOSED");
-    const reopen = app.getByRole("form", { name: "Reopen for review" }); await reopen.getByLabel("Reason", { exact: true }).fill("Review completed physical receipts"); await reopen.getByRole("button", { name: "Reopen for review" }).click(); await expect(app.locator(".context-row")).toContainText("ACTIVE");
+    const reopen = app.getByRole("form", { name: "Reopen for review" }); await reopen.getByLabel("Reason", { exact: true }).fill("Review completed physical receipts"); await confirm(app, reopen); await expect(app.locator(".context-row")).toContainText("ACTIVE");
     await app.locator(".grant").first().getByRole("button", { name: "Revoke", exact: true }).click(); await app.getByRole("dialog").getByRole("button", { name: "Confirm and record" }).click(); await expect(app.locator(".grant").first()).toContainText("Revoked");
     await workshop.reload(); await expect(workshop.getByRole("heading", { name: "Workshop access unavailable" })).toBeVisible();
   } finally { await independent.close(); }
@@ -161,7 +170,7 @@ test("E2E-05/07: zero inspections, explanations, corrections and whole-receipt a
     await open(workshop, "Correct your acknowledgement"); const correctedAck = workshop.getByRole("form", { name: "Append acknowledgement correction" }); await correctedAck.getByLabel("Your name").fill("Counter"); await correctedAck.getByLabel("Correct received quantity", { exact: false }).fill("100"); await correctedAck.getByLabel("Reason for correction").fill("Full count completed"); await confirm(workshop, correctedAck); await expect(workshop.getByText("Acknowledged receipt:")).toContainText("100 PCS");
     await open(workshop, "Report a material return"); const returned = workshop.getByRole("form", { name: "Record return report", exact: true }); await returned.getByLabel("Your name").fill("Counter"); await returned.getByLabel("Return dispatch date").fill("2026-11-02"); await returned.getByLabel("Quantity dispatched back", { exact: false }).fill("20"); await returned.getByLabel("Your return reference").fill("ZERO-COUNT"); await confirm(workshop, returned);
     await app.goto(f.path); await expect(app.locator("#positions")).toContainText("₹0.00");
-    await app.locator("summary", { hasText: "Inspect return ZERO-COUNT" }).click(); const inspect = app.getByRole("form", { name: "Record inspection", exact: true }); await inspect.getByLabel("Count status").selectOption("COMPLETE"); await inspect.getByLabel("Inspection date").fill("2026-11-03"); await inspect.getByLabel("Reason", { exact: true }).fill("Completed count found no physical goods"); await confirm(app, inspect);
+    await app.locator("summary", { hasText: "Inspect return ZERO-COUNT" }).click(); const inspect = app.getByRole("form", { name: "Record inspection", exact: true }); await inspect.getByLabel("Count status").selectOption("COMPLETE"); await inspect.getByLabel("Inspection date").fill("2026-11-03"); await confirm(app, inspect); await expect(inspect.getByRole("alert")).toContainText("A reason is required"); await expect(inspect.getByLabel("Count status")).toHaveValue("COMPLETE"); await inspect.getByLabel("Reason", { exact: true }).fill("Completed count found no physical goods"); await confirm(app, inspect);
     let detail = await api(app, `challans/${f.id}`); expect(detail.lines[0].receipts).toHaveLength(0); await expect(app.locator("#positions")).toContainText("DISPUTED");
     // The family label is humanized; locate the currently actionable quantity.
     const actionable = app.locator("#discrepancies > details").filter({ has: app.locator("summary", { hasText: "20 PCS" }) }).first();
@@ -183,10 +192,10 @@ test("E2E-05/07: zero inspections, explanations, corrections and whole-receipt a
 test("E2E-09: real signed-cursor pages, failed reads, keyboard focus and narrow-screen navigation", async () => {
   for (let i = 0; i < 26; i++) await api(app, "challans", { reference: `PAGE-${run.slice(0, 8)}-${i}` });
   let fail = true;
-  await app.route("**/api/v1/challans?**", async route => { if (fail) { fail = false; await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { message: "Temporary failure" } }) }); } else await route.continue(); });
+  await app.route("**/api/v1/challans?**", async route => { if (fail) { await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: { message: "Temporary failure" } }) }); } else await route.continue(); });
   try {
     await app.goto("/challans"); await expect(app.getByRole("alert").filter({ hasText: "Unable to load challans" })).toBeVisible(); await expect(app.getByText("No matching challans", { exact: true })).toHaveCount(0);
-    await app.getByRole("button", { name: "Try again", exact: true }).click(); await expect(app.locator("tbody tr")).toHaveCount(25);
+    fail = false; await app.getByRole("button", { name: "Try again", exact: true }).click(); await expect(app.locator("tbody tr")).toHaveCount(25);
     const first = await app.locator("tbody tr").first().innerText(); await app.getByRole("button", { name: "Next page" }).click(); await expect(app.getByText("Page 2", { exact: true })).toBeVisible(); await expect(app.locator("tbody tr").first()).not.toHaveText(first);
     await app.getByRole("button", { name: "Previous page" }).click(); await expect(app.getByText("Page 1", { exact: true })).toBeVisible(); await expect(app.locator("tbody tr")).toHaveCount(25);
     await app.getByLabel("Lifecycle", { exact: true }).selectOption("DRAFT"); await expect(app.locator("tbody tr")).toHaveCount(25); await expect(app.locator("tbody tr .badge").first()).toHaveText("DRAFT");
@@ -194,6 +203,7 @@ test("E2E-09: real signed-cursor pages, failed reads, keyboard focus and narrow-
     const unnamed = await app.locator("input:not([type=hidden]),select,textarea").evaluateAll(inputs => inputs.filter(e => !(e.getAttribute("aria-label") || (e as HTMLInputElement).labels?.length)).length); expect(unnamed).toBe(0);
     await app.getByRole("link", { name: "Skip to content" }).focus(); await expect(app.getByRole("link", { name: "Skip to content" })).toBeFocused(); await app.keyboard.press("Enter");
     await app.setViewportSize({ width: 390, height: 844 }); await expect(app.getByText("Workspace menu", { exact: true })).toBeVisible(); await app.getByText("Workspace menu", { exact: true }).click(); await app.getByRole("navigation", { name: "Mobile navigation" }).getByRole("link", { name: "Workshops", exact: true }).click(); await expect(app).toHaveURL(/\/workshops$/);
+    await expect(app.getByRole("heading", { name: "Directory", exact: true })).toBeVisible(); await expect(app.getByText("Workspace menu", { exact: true })).toBeVisible();
     expect(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); await app.screenshot({ path: "docs/evidence/ui/manufacturer-mobile.png", fullPage: true });
   } finally { await app.unroute("**/api/v1/challans?**"); await app.setViewportSize({ width: 1440, height: 1000 }); }
 });
