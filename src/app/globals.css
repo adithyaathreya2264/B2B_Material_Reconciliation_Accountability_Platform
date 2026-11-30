@@ -1,3 +1,9 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "../components";
+@source "./";
+
 :root { color-scheme: light; --background: #f6f8fa; --surface: #fff; --text: #17212f; --muted: #526071; --border: #d7dee7; --primary: #1d4ed8; }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background); color: var(--text); font: 16px/1.65 system-ui, sans-serif; }
