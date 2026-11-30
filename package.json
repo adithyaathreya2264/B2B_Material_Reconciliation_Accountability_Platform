@@ -1,0 +1,53 @@
+{
+  "name": "b2b-mrap",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.11.0 <25"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "npm run lint && npm run typecheck && npm test && npm run build",
+    "setup:check": "node --env-file-if-exists=.env.local scripts/check-setup.mjs",
+    "db:setup": "node --env-file=.env.migration.local --import tsx scripts/db/setup.ts",
+    "db:verify": "node --env-file=.env.local --import tsx scripts/db/verify.ts",
+    "db:verify:migrator": "node --env-file=.env.migration.local --import tsx scripts/db/verify-migrator.ts",
+    "test:integration": "node scripts/test-foundation.mjs regression",
+    "test:foundation": "node scripts/test-foundation.mjs",
+    "test:api": "node scripts/test-foundation.mjs api",
+    "test:workflows": "node scripts/test-foundation.mjs workflows",
+    "test:http": "node scripts/test-foundation.mjs http",
+    "test:ui": "node scripts/test-ui.mjs"
+  },
+  "dependencies": {
+    "@clerk/mcp-tools": "1.0.0",
+    "@clerk/nextjs": "7.10.10",
+    "@modelcontextprotocol/server": "2.4.0",
+    "mcp-handler": "2.4.0",
+    "mongodb": "7.9.1",
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@clerk/backend": "3.33.1",
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.4.6",
+    "tsx": "4.23.15",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}
