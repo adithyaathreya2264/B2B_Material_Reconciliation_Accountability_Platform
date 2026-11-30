@@ -35,7 +35,7 @@ export function Feedback({ state }: { state: Pick<ReturnType<typeof useMutation>
   const [copied, setCopied] = useState("");
   const message = useRef<HTMLDivElement>(null);
   useEffect(() => { if (state.error || state.result) message.current?.focus(); }, [state.error, state.result]);
-  return <div ref={message} tabIndex={-1} className="feedback">
+  return <div ref={message} tabIndex={-1} className="feedback min-w-0">
     {state.error && <div className="notice error" role="alert"><p>{state.error}</p>{state.conflict !== null && state.conflict !== undefined && <><p>{state.blocked ? "This record changed in another session. Load its current position, keep your entries, then review the new balance and submit again." : "Current record loaded. Your entries are retained. Review them against the updated position before submitting again."}</p><button type="button" onClick={state.refresh}>Load current record</button></>}</div>}
     {state.result && <div className="notice success" role="status">Recorded successfully.{typeof state.result.submissionId === "string" && <div>Submission reference: <code>{state.result.submissionId}</code>. It is also saved in your submission history.</div>}
       {Array.isArray(state.result.validationIssues) && state.result.validationIssues.length > 0 && <p>The draft still needs review before confirmation.</p>}
@@ -65,6 +65,11 @@ export function MutationForm({ url, method = "POST", fields = [], fixed = {}, la
     </label>)}
     {preview && <div className="advisory" aria-live="polite">{preview({ ...Object.fromEntries(fields.map(f => [f.name, f.defaultValue ?? f.options?.[0]?.value ?? ""])), ...values })}</div>}
     <button disabled={state.pending || state.blocked || disabled} className="primary" type="submit">{state.pending ? "Saving…" : label}</button><Feedback state={state} />
-    {confirm && <dialog ref={dialog} aria-labelledby={titleId} className="confirmation"><h2 id={titleId}>Review: {label}</h2><p>{confirm}</p><dl>{fields.filter(f => values[f.name] && !f.disabled).map(f => <div className="review-field" key={f.name}><dt>{f.label}</dt><dd>{f.options?.find(o => o.value === values[f.name])?.label ?? values[f.name]}</dd></div>)}</dl>{preview && <div className="advisory">{preview(values)}</div>}<div className="actions"><button type="button" autoFocus onClick={() => dialog.current?.close()}>Back to form</button><button type="button" className="primary" disabled={state.pending} onClick={commit}>Confirm and record</button></div></dialog>}
+    {confirm && <dialog ref={dialog} aria-labelledby={titleId} className="confirmation" onKeyDown={event => {
+      if (event.key !== "Tab") return;
+      const controls = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")], first = controls[0], last = controls.at(-1);
+      if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    }}><h2 id={titleId}>Review: {label}</h2><p>{confirm}</p><dl>{fields.filter(f => values[f.name] && !f.disabled).map(f => <div className="review-field" key={f.name}><dt>{f.label}</dt><dd>{f.options?.find(o => o.value === values[f.name])?.label ?? values[f.name]}</dd></div>)}</dl>{preview && <div className="advisory">{preview(values)}</div>}<div className="actions"><button type="button" autoFocus onClick={() => dialog.current?.close()}>Back to form</button><button type="button" className="primary" disabled={state.pending} onClick={commit}>Confirm and record</button></div></dialog>}
   </form>;
 }

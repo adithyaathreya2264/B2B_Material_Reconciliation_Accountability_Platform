@@ -9,7 +9,7 @@ export function ChallanEditor({ detail, workshops, today }: { detail?: ChallanDe
   const [lines, setLines] = useState<DraftLine[]>(detail ? detail.lines.map(l => ({ lineId: l.lineId, materialName: l.materialName ?? "", materialCode: l.materialCode ?? "", quantity: l.quantity ?? "", unit: l.unit ?? "", category: l.category, unitMaterialValue: l.unitMaterialValue ?? "", processingInstructions: l.processingInstructions ?? "", notes: l.notes ?? "" })) : [blank()]);
   const mutation = useMutation(detail?.revision);
   const change = (index: number, key: keyof DraftLine, value: string) => setLines(rows => rows.map((r, i) => i === index ? { ...r, [key]: value } : r));
-  return <form aria-label="Save challan draft" className="editor" aria-busy={mutation.pending} onSubmit={async event => {
+  return <form aria-label="Save challan draft" className="editor min-w-0" aria-busy={mutation.pending} onSubmit={async event => {
     event.preventDefault();
     const values = Object.fromEntries(new FormData(event.currentTarget)) as Record<string, string>;
     const payload = { reference: values.reference || null, workshopId: values.workshopId || null, challanDate: values.challanDate || null, dispatchDate: values.dispatchDate || null, dispatchSource: values.dispatchSource || null, expectedReturnDate: values.expectedReturnDate || null, processingDescription: values.processingDescription, sourceDocumentRef: values.sourceDocumentRef, notes: values.notes,

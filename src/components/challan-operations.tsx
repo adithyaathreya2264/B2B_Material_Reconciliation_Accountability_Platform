@@ -47,7 +47,7 @@ export function ChallanOperations({ detail: c, today }: { detail: ChallanDetail;
         ]} label="Record metadata correction" transform={values => ({ ...fixed, ...values, unitMaterialValue: values.unitMaterialValue || null })} /></details>}
       </section>)}
       <DiscrepancyPanel detail={c} />
-      <section className="panel"><h2>Challan lifecycle</h2>{c.lifecycle === "ACTIVE" && !can("CLOSE") && <p>Closure is unavailable until physical outstanding is zero, independent statements agree, receipts are allocated and all differences are reconciled. Explained differences still block closure.</p>}{c.lifecycle === "ACTIVE" ? <MutationForm url={`${base}/close`} fixed={fixed} label="Close reconciled challan" disabled={!can("CLOSE")} confirm="Close this challan? All material must be physically returned and independently reconciled." /> : <MutationForm url={`${base}/reopen`} fixed={fixed} fields={[reason]} label="Reopen for review" />}</section>
+      <section className="panel"><h2>Challan lifecycle</h2>{c.lifecycle === "ACTIVE" && !can("CLOSE") && <p>Closure is unavailable until physical outstanding is zero, independent statements agree, receipts are allocated and all differences are reconciled. Explained differences still block closure.</p>}{c.lifecycle === "ACTIVE" ? <MutationForm url={`${base}/close`} fixed={fixed} label="Close reconciled challan" disabled={!can("CLOSE")} confirm="Close this challan? All material must be physically returned and independently reconciled." /> : <MutationForm url={`${base}/reopen`} fixed={fixed} fields={[reason]} label="Reopen for review" confirm="Reopen this closed challan for documented review? All earlier material and correction history is retained." />}</section>
     </>}
   </>;
 }
