@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+dist/
+coverage/
+.env*
+!.env.example
+.vercel/
+*.tsbuildinfo
+*.log
+playwright-report/
+test-results/
+plan_docs/
+docs/
