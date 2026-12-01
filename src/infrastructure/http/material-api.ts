@@ -3,13 +3,14 @@ import { signPortalSession } from "@/infrastructure/workshop-session";
 import type { MaterialPlatform } from "@/modules/platform/operations";
 import type { Actor } from "@/modules/platform/model";
 import { grantLookup, consumeLimit } from "@/infrastructure/db/repositories/platform";
-import { body, response, errorResponse, paginated, operationId } from "@/infrastructure/http/api";
+import { body, response, errorResponse, paginated, operationId, databasePagination } from "@/infrastructure/http/api";
 import { requireState as guard, AppError } from "@/modules/platform/errors";
 import { digest } from "@/modules/platform/service";
-import { challanDetail, challanRegister, portalDetail, outstanding, deadlineRows, workshopSummaries } from "@/modules/platform/queries";
-import { knownValuation } from "@/modules/materials/domain/decimal";
+import { challanDetail, challanRegister, portalDetail, outstanding, workshopSummaries, discrepancyRows, discrepancyDetail, dashboardSummary, aggregateValuation } from "@/modules/platform/queries";
 import * as v from "@/modules/platform/validation";
 import { listFilters } from "@/infrastructure/http/list-filters";
+import { observeRequest } from "./observability";
+import { sourceLimitKey } from "./source-limit";
 type Context = { params: Promise<{ path: string[] }> };
 export type MaterialApiDependencies = {
   platform(): Promise<MaterialPlatform>;
@@ -20,7 +21,7 @@ export type MaterialApiDependencies = {
 };
 export function createMaterialApi(deps: MaterialApiDependencies) {
 const { platform, identity, manufacturer, workshopActor } = deps;
-return async function handler(request: Request, context: Context) {
+return async function handler(request: Request, context: Context) { return observeRequest(request, async () => {
   try {
     const path = (await context.params).path;
     const key = path.join("/");
@@ -28,6 +29,7 @@ return async function handler(request: Request, context: Context) {
     const input = method === "GET" ? null : await body(request);
     if (key === "workshop-portal/exchange" && method === "POST") {
       const service = await platform();
+      guard(await consumeLimit(service.db, `portal-exchange-source:${sourceLimitKey(request)}`, 30, 60), "RATE_LIMITED", "Too many link attempts from this source. Try again shortly.", 429);
       const token = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict().parse(input).token;
       guard(await consumeLimit(service.db, "portal-exchange-global", 120, 60), "RATE_LIMITED", "Too many link attempts. Try again shortly.", 429);
       const grant = await grantLookup(service.db, digest(token));
@@ -71,14 +73,22 @@ return async function handler(request: Request, context: Context) {
       const filters = listFilters(request, key);
       const page = <T,>(rows: T[], key: (row: T) => string) => paginated(rows, request, actor.orgId, key);
       return await service.read(actor, async repo => {
-        if (key === "workshops") return page((await workshopSummaries(repo)).filter(w => !filters.status || w.status === filters.status), w => w._id);
+        if (key === "workshops") { const plan = databasePagination(request, actor.orgId); return plan.finish(await workshopSummaries(repo, { status: filters.status as "ACTIVE" | "INACTIVE" | undefined, after: plan.after, limit: plan.limit + 1 }), w => w._id); }
         if (path[0] === "workshops" && path.length === 2) {
           const workshop = await repo.one("workshops", { _id: v.id.parse(path[1]) }); guard(workshop, "RECORD_UNAVAILABLE", "Workshop unavailable.", 404);
-          const positions = (await outstanding(repo)).filter(r => r.workshopId === workshop._id);
-          return response({ ...workshop, revision: String(workshop.revision), ...knownValuation(positions), challans: (await repo.find("challans", { workshopId: workshop._id })).map(c => ({ ...c, revision: String(c.revision) })), outstanding: positions, discrepancies: await repo.find("discrepancies", { workshopId: workshop._id }) });
+          const positions = await outstanding(repo, { workshopId: workshop._id });
+          return response({ ...workshop, revision: String(workshop.revision), ...aggregateValuation(await repo.reporting.totals([workshop._id])), challans: (await repo.page("challans", { workshopId: workshop._id })).map(c => ({ ...c, revision: String(c.revision) })), outstanding: positions, discrepancies: await repo.page("discrepancies", { workshopId: workshop._id }), relatedLists: { limit: 100, continuation: { challans: `/api/v1/challans?workshopId=${workshop._id}`, outstanding: `/api/v1/outstanding-materials?workshopId=${workshop._id}`, discrepancies: `/api/v1/discrepancies?workshopId=${workshop._id}` } } });
         }
-        if (key === "challans") return page((await challanRegister(repo)).filter(c => (!filters.lifecycle || c.lifecycle === filters.lifecycle) && (!filters.workshopId || c.workshopId === filters.workshopId)), c => c._id);
+        if (key === "challans") {
+          const plan = databasePagination(request, actor.orgId);
+          return plan.finish(await challanRegister(repo, { filter: { ...(filters.lifecycle ? { lifecycle: filters.lifecycle } : {}), ...(filters.workshopId ? { workshopId: filters.workshopId } : {}) }, after: plan.after, limit: plan.limit + 1 }), c => c._id);
+        }
         if (path[0] === "challans" && path.length >= 2) {
+          if (path.length === 3 && path[2] === "timeline") {
+            const challanId = v.id.parse(path[1]); guard(await repo.one("challans", { _id: challanId }), "RECORD_UNAVAILABLE", "Challan unavailable.", 404);
+            const plan = databasePagination(request, actor.orgId);
+            return plan.finish(await repo.historyPage("audit_events", challanId, plan.after, plan.limit + 1), e => `${e.recordedAt.toISOString()}:${e._id}`);
+          }
           const detail = await challanDetail(repo, v.id.parse(path[1]));
           if (path.length === 2) return response(detail);
           if (path.length === 3 && path[2] === "timeline") return page(detail.timeline, e => `${e.recordedAt.toISOString()}:${e._id}`);
@@ -86,26 +96,33 @@ return async function handler(request: Request, context: Context) {
           if (path.length === 3 && path[2] === "return-reports") return page(detail.lines.flatMap(l => l.reports ?? []), r => r.id);
           if (path.length === 3 && path[2] === "receipts") return page(detail.lines.flatMap(l => l.receipts ?? []), r => r.id);
         }
-        if (key === "outstanding-materials") return page((await outstanding(repo)).filter(r => !filters.workshopId || r.workshopId === filters.workshopId), r => r.lineId);
-        if (key === "discrepancies") return page((await repo.find("discrepancies")).filter(d => (!filters.status || d.status === filters.status) && (!filters.workshopId || d.workshopId === filters.workshopId) && (!filters.challanId || d.challanId === filters.challanId) && (!filters.type || d.family === filters.type)), d => d._id);
+        if (key === "outstanding-materials") { const plan = databasePagination(request, actor.orgId); return plan.finish(await outstanding(repo, { workshopId: filters.workshopId, after: plan.after, limit: plan.limit + 1 }), r => r.lineId); }
+        if (key === "pending-actions") { const plan = databasePagination(request, actor.orgId); return plan.finish(await outstanding(repo, { workshopId: filters.workshopId, queueOnly: true, queueType: filters.type, after: plan.after, limit: plan.limit + 1 }), r => r.lineId); }
+        if (key === "discrepancies") {
+          const plan = databasePagination(request, actor.orgId);
+          return plan.finish(await discrepancyRows(repo, await repo.page("discrepancies", { ...(filters.status ? { status: filters.status as "OPEN" } : {}), ...(filters.workshopId ? { workshopId: filters.workshopId } : {}), ...(filters.challanId ? { challanId: filters.challanId } : {}), ...(filters.type ? { family: filters.type } : {}) }, plan.after, plan.limit + 1)), d => d._id);
+        }
         if (path[0] === "discrepancies" && path.length === 2) {
           const d = await repo.one("discrepancies", { _id: v.id.parse(path[1]) }); guard(d, "RECORD_UNAVAILABLE", "Discrepancy unavailable.", 404);
-          return response({ ...d, events: await repo.find("discrepancy_events", { discrepancyId: d._id }) });
+          return response(await discrepancyDetail(repo, d));
         }
         if (key === "deadlines") {
-          const rows = [];
-          for (const c of await repo.find("challans", { lifecycle: "ACTIVE" })) rows.push(...deadlineRows(c, await repo.find("challan_lines", { challanId: c._id })));
-          return page(rows.filter(r => (!filters.workshopId || r.workshopId === filters.workshopId) && (!filters.type || r.kind === filters.type) && (!filters.status || r.monitoringState === filters.status)), r => `${r.lineId}:${r.kind}`);
+          const plan = databasePagination(request, actor.orgId);
+          return plan.finish(await repo.reporting.deadlines(v.businessToday(), { workshopId: filters.workshopId, type: filters.type, status: filters.status, after: plan.after }, plan.limit + 1), r => r.key);
         }
         if (key === "dashboard") {
-          const positions = await outstanding(repo);
-          return response({ challans: (await repo.find("challans")).map(c => ({ ...c, revision: String(c.revision) })), outstanding: positions, ...knownValuation(positions), discrepancies: await repo.find("discrepancies"), valuationAggregation: "Known outstanding values use exact products, rounded once. Discrepancy exposures can overlap and are not summed." });
+          return response({ ...await dashboardSummary(repo), queue: await outstanding(repo, { queueOnly: true, limit: 25 }), outstanding: await outstanding(repo, { limit: 25 }), workshops: await workshopSummaries(repo, { limit: 10 }), challans: await challanRegister(repo, { limit: 10 }), discrepancies: await discrepancyRows(repo, await repo.page("discrepancies", {}, "", 25)), previews: { limit: 25, fullLists: ["/api/v1/challans", "/api/v1/outstanding-materials", "/api/v1/discrepancies", "/api/v1/deadlines"] } });
         }
-        if (key === "integrations/mcp") return response({ connected: false, status: "LOCAL_PROBE_ONLY", resourceUrl: process.env.MCP_RESOURCE_URL, businessToolsEnabled: false });
+        if (key === "integrations/mcp") {
+          const grants = await repo.find("mcp_grants", { userId: actor.userId });
+          const active = grants.filter(g => g.status === "ACTIVE" && g.expiresAt > new Date());
+          return response({ connected: active.length > 0, status: active.length ? "CONNECTED" : "DISCONNECTED", resourceUrl: process.env.MCP_RESOURCE_URL, businessToolsEnabled: active.length > 0, providerGenerationVerification: "PENDING", connections: grants.map(g => ({ connectionId: g._id, status: g.status, expiresAt: g.expiresAt, capabilities: g.capabilities })) });
+        }
         throw new AppError("RECORD_UNAVAILABLE", "Route unavailable.", 404);
       });
     }
     const operation = operationId(request);
+    if (key === "integrations/mcp/revoke" && method === "POST") { z.object({}).strict().parse(input); return response(await service.revokeMcp(actor, operation)); }
     if (key === "organizations/current" && method === "PATCH") {
       const profile = v.profile.parse(input);
       return response(await service.execute(actor, "organization-update", operation, profile, async repo => {
@@ -137,6 +154,7 @@ return async function handler(request: Request, context: Context) {
     if (path[0] === "discrepancies" && path.length === 3 && path[2] === "actions" && method === "POST") return response(await service.investigate(actor, operation, v.id.parse(path[1]), input));
     throw new AppError("RECORD_UNAVAILABLE", "Route unavailable.", 404);
   } catch (error) { return errorResponse(error); }
+});
 }
 }
 

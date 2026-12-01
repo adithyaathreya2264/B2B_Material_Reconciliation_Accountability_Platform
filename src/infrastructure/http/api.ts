@@ -1,16 +1,18 @@
-import { randomUUID, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { ZodError } from "zod";
 import { AppError } from "@/modules/platform/errors";
 import { DomainError } from "@/modules/materials/domain/decimal";
 import { ConfigurationError } from "../config";
 import { id } from "@/modules/platform/validation";
 import { MongoError } from "mongodb";
+import { requestId as correlatedRequestId, recordOutcome } from "./observability";
 
 export function response(data: unknown, status = 200, meta: Record<string, unknown> = {}) {
-  return Response.json({ data, meta: { requestId: randomUUID(), asOf: new Date().toISOString(), ...meta } }, { status, headers: { "Cache-Control": "no-store" } });
+  recordOutcome("OK", Boolean(data && typeof data === "object" && "replayed" in data && data.replayed));
+  return Response.json({ data, meta: { requestId: correlatedRequestId(), asOf: new Date().toISOString(), ...meta } }, { status, headers: { "Cache-Control": "no-store" } });
 }
 export function errorResponse(error: unknown) {
-  const requestId = randomUUID();
+  const requestId = correlatedRequestId();
   let code = "INTERNAL_ERROR", message = "Unable to process this request.", status = 500;
   if (error instanceof AppError) ({ code, message, status } = error);
   else if (error instanceof ZodError) { code = "VALIDATION_FAILED"; message = "Please check the supplied fields and try again."; status = 422; }
@@ -23,11 +25,15 @@ export function errorResponse(error: unknown) {
   else if (error && typeof error === "object" && "code" in error && error.code === 11000) { code = "DUPLICATE_CHALLAN_REFERENCE"; message = "A unique record with these details already exists. Refresh and review the reference."; status = 409; }
   else if (error instanceof MongoError && (error.hasErrorLabel("TransientTransactionError") || error.hasErrorLabel("UnknownTransactionCommitResult"))) { code = "TRANSIENT_CONFLICT"; message = "The database is busy. Retry with the same operation key."; status = 503; }
   const issues = error instanceof ZodError ? error.issues.slice(0, 50).map(issue => ({ path: issue.path.map(String).join("."), message: issue.code === "custom" ? issue.message : "Check this field's format, length and required value." })) : undefined;
+  recordOutcome(code);
   return Response.json({ error: { code, message, requestId, ...(issues ? { issues } : {}) } }, { status, headers: { "Cache-Control": "no-store", ...(status === 429 || status === 503 ? { "Retry-After": "60" } : {}) } });
 }
 export async function body(request: Request): Promise<unknown> {
   if (request.headers.get("origin") !== process.env.NEXT_PUBLIC_APP_URL) throw new AppError("ACCESS_DENIED", "This request must originate from the application.", 403);
-  if (!request.headers.get("content-type")?.startsWith("application/json")) throw new AppError("INVALID_REQUEST", "Use a JSON request body.", 400);
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("content-type") ?? "")) throw new AppError("INVALID_REQUEST", "Use a JSON request body.", 400);
+  return JSON.parse(await boundedBody(request));
+}
+export async function boundedBody(request: Request): Promise<string> {
   const reader = request.body?.getReader();
   if (!reader) throw new AppError("INVALID_REQUEST", "A request body is required.", 400);
   const chunks: Uint8Array[] = []; let size = 0;
@@ -37,14 +43,14 @@ export async function body(request: Request): Promise<unknown> {
     if (size > 262144) { await reader.cancel(); throw new AppError("INVALID_REQUEST", "Request body is too large.", 413); }
     chunks.push(next.value);
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return Buffer.concat(chunks).toString("utf8");
 }
 export function operationId(request: Request): string {
   const parsed = id.safeParse(request.headers.get("Idempotency-Key"));
   if (!parsed.success) throw new AppError("INVALID_REQUEST", "Supply a UUID Idempotency-Key header.", 400);
   return parsed.data;
 }
-export function paginated<T>(rows: T[], request: Request, scope: string, key: (row: T) => string) {
+export function databasePagination(request: Request, scope: string) {
   const url = new URL(request.url);
   const rawLimit = url.searchParams.get("limit") ?? "25";
   const limit = Number(rawLimit);
@@ -65,8 +71,13 @@ export function paginated<T>(rows: T[], request: Request, scope: string, key: (r
       after = Buffer.from(encoded, "base64url").toString("utf8");
     } catch { throw new AppError("INVALID_REQUEST", "This list cursor is invalid or belongs to another query.", 400); }
   }
-  const sorted = rows.filter(r => key(r) > after).sort((a, b) => key(a).localeCompare(key(b)));
-  const data = sorted.slice(0, limit), hasMore = sorted.length > limit;
-  const encoded = hasMore ? Buffer.from(key(data.at(-1)!)).toString("base64url") : null;
-  return response(data, 200, { nextCursor: encoded ? `${encoded}.${sign(encoded)}` : null, hasMore });
+  return { after, limit, finish<T>(rows: T[], key: (row: T) => string) {
+    const data = rows.slice(0, limit), hasMore = rows.length > limit;
+    const encoded = hasMore ? Buffer.from(key(data.at(-1)!)).toString("base64url") : null;
+    return response(data, 200, { nextCursor: encoded ? `${encoded}.${sign(encoded)}` : null, hasMore });
+  } };
+}
+export function paginated<T>(rows: T[], request: Request, scope: string, key: (row: T) => string) {
+  const plan = databasePagination(request, scope);
+  return plan.finish(rows.filter(r => key(r) > plan.after).sort((a, b) => key(a).localeCompare(key(b))), key);
 }
