@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Badge } from "./badge";
+import { TableSkeleton } from "./presentation";
 import { dateLabel, rupees } from "./display";
 import type { discrepancyRows, workshopSummaries, deadlineRows, outstanding } from "@/modules/platform/queries";
 
@@ -17,7 +18,7 @@ function useList<T>(route: string, filterKey = "status", initialKey = filterKey)
     return () => controller.abort();
   }, [route, params, retry]);
   const loading = () => setState(s => ({ ...s, loading: true, error: false }));
-  return { ...state, filter(options: string[], label = "Status") { return <label>{label}<select aria-label={`${label} filter`} value={status} onChange={event => { loading(); setStatus(event.target.value); setCursors([null]); setIndex(0); }}><option value="">All {label.toLowerCase()}s</option>{options.map(value => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}</select></label>; }, feedback: state.loading ? <p role="status">Loading records…</p> : state.error ? <p role="alert">Unable to load records. <button onClick={() => { loading(); setRetry(r => r + 1); }}>Try again</button></p> : !state.rows.length ? <p className="empty">No matching records.</p> : null, controls: <nav className="pagination" aria-label="Record pages"><button disabled={state.loading || index === 0} onClick={() => { loading(); setIndex(i => i - 1); }}>Previous page</button><span aria-live="polite">Page {index + 1}</span><button disabled={state.loading || !state.next} onClick={() => { loading(); setCursors(c => [...c.slice(0, index + 1), state.next]); setIndex(i => i + 1); }}>Next page</button></nav> };
+  return { ...state, filter(options: string[], label = "Status") { return <label>{label}<select aria-label={`${label} filter`} value={status} onChange={event => { loading(); setStatus(event.target.value); setCursors([null]); setIndex(0); }}><option value="">All {label.toLowerCase()}s</option>{options.map(value => <option key={value} value={value}>{value.replaceAll("_", " ")}</option>)}</select></label>; }, feedback: state.loading ? <TableSkeleton /> : state.error ? <p role="alert">Unable to load records. <button onClick={() => { loading(); setRetry(r => r + 1); }}>Try again</button></p> : !state.rows.length ? <p className="empty">No matching records.</p> : null, controls: <nav className="pagination" aria-label="Record pages"><button disabled={state.loading || index === 0} onClick={() => { loading(); setIndex(i => i - 1); }}>Previous page</button><span aria-live="polite">Page {index + 1}</span><button disabled={state.loading || !state.next} onClick={() => { loading(); setCursors(c => [...c.slice(0, index + 1), state.next]); setIndex(i => i + 1); }}>Next page</button></nav> };
 }
 export function DiscrepancyRegister() { const query = useSearchParams(); return <DiscrepancyRegisterRows key={query.toString()} />; }
 function DiscrepancyRegisterRows() {
