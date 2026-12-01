@@ -7,7 +7,19 @@ import { requireState as guard } from "./errors";
 import { bson, latest, loadEvidence } from "./evidence";
 import { decimalString, quantity, unitValue } from "../materials/domain/decimal";
 import * as v from "./validation";
+import { normalizeReference } from "./policy";
+import { deadlineRows } from "./queries";
+import { DEADLINE_POLICY } from "./deadlines";
 type Evidence = Awaited<ReturnType<typeof loadEvidence>>;
+function duplicateReturnReferences(evidence: Evidence, reference: string | undefined, except?: string) {
+  if (!reference?.trim()) return [];
+  const normalized = normalizeReference(reference);
+  const groups = evidence.reports.filter(r => r.returnReference && r.reportGroupId !== except).filter(r => { try { return normalizeReference(r.returnReference!) === normalized; } catch { return false; } }).map(r => r.reportGroupId);
+  return [...new Set(groups)];
+}
+function duplicateWarnings(ids: string[]) {
+  return ids.length ? [{ code: "POSSIBLE_DUPLICATE_RETURN_REFERENCE", message: "This return reference was already recorded on this challan. Review the earlier shipment; distinct genuine partial returns remain permitted.", reportLineIds: ids }] : [];
+}
 
 export class MaterialPlatform extends Platform {
   async mutate<T extends { expectedRevision: string }>(actor: Actor, operationId: string, command: string, challanId: string, fields: T,
@@ -18,16 +30,33 @@ export class MaterialPlatform extends Platform {
       const evidence = await loadEvidence(repo, c);
       const result = await action(repo, c, evidence);
       let lifecycle = result.lifecycle ?? c.lifecycle;
+      let submissionStatus: Record<string, unknown> = {};
       if (c.lifecycle === "ACTIVE" || c.lifecycle === "CLOSED") {
-        const effective = await this.synchronize(repo, actor, c);
+        const head = { ...c, lifecycle: lifecycle as Challan["lifecycle"] };
+        if (command.startsWith("MATERIAL_METADATA_CORRECTED:")) {
+          const metadata = fields as T & { dispatchDate?: string; expectedReturnDate?: string | null };
+          if (metadata.dispatchDate !== undefined) head.dispatchDate = metadata.dispatchDate;
+          if (metadata.expectedReturnDate !== undefined) head.expectedReturnDate = metadata.expectedReturnDate;
+        }
+        const effective = await this.synchronize(repo, actor, head);
+        const beforeDeadlines = deadlineRows(c, evidence.lines, evidence.effective), afterDeadlines = deadlineRows(effective.challan, effective.lines, effective.effective);
+        if (!command.startsWith("MATERIAL_METADATA_CORRECTED:") && JSON.stringify(beforeDeadlines) !== JSON.stringify(afterDeadlines)) {
+          await repo.insert("deadline_snapshots", { _id: randomUUID(), challanId, policyVersion: DEADLINE_POLICY, applicability: afterDeadlines.every(d => d.applicability === "NOT_APPLICABLE") ? "NOT_APPLICABLE" : afterDeadlines.some(d => d.applicability === "REQUIRES_REVIEW") ? "REQUIRES_REVIEW" : "APPLICABLE", basis: c.dispatchSource === "DIRECT_SUPPLIER" ? "WORKSHOP_RECEIPT_DATE" : "DISPATCH_DATE", evaluatedAt: new Date(), before: beforeDeadlines, after: afterDeadlines, reason: "reason" in fields && typeof fields.reason === "string" ? fields.reason : "Recorded evidence changed the deadline assessment." });
+        }
+        if (typeof result.submissionId === "string") {
+          const ids = new Set(Array.isArray(result.reportLineIds) ? result.reportLineIds : result.reportLineId ? [result.reportLineId] : []);
+          submissionStatus = { reports: effective.effective.flatMap(e => e.position.returnStates.filter(r => ids.has(r.reportId)).map(r => ({ ...r, lineId: e.line._id, unit: e.line.unit }))),
+            anomalies: effective.effective.flatMap(e => e.position.conflicts.filter(f => f.family !== "UNMATCHED_RECEIPT").map(f => ({ lineId: e.line._id, type: f.family, quantity: f.quantity, unit: e.line.unit }))) };
+        }
         if (c.lifecycle === "CLOSED" && result.lifecycle === undefined && !effective.effective.every(e => e.position.canClose)) {
           await repo.set("challans", c._id, { lifecycle: "ACTIVE" });
+          for (const e of effective.effective) await repo.set("challan_line_positions", e.line._id, { lifecycle: "ACTIVE" });
           lifecycle = "ACTIVE";
           await this.audit(repo, actor, "CHALLAN_REOPENED_BY_CORRECTION", c._id, c._id);
         }
       }
       await this.audit(repo, actor, command, c._id, c._id, { reason: "reason" in fields ? fields.reason : undefined });
-      return { challanId, revision: String(c.revision), ...result, lifecycle };
+      return { challanId, revision: String(c.revision), ...result, ...submissionStatus, lifecycle };
     });
   }
   checkDate(date: string, c: Challan) {
@@ -80,7 +109,7 @@ export class MaterialPlatform extends Platform {
         await repo.insert("workshop_acknowledgements", { ...event, grantId: actor.grantId, revision: 1, revisionKind: "ORIGINAL", acknowledgedQty: bson(item.receivedQuantity), declaredRepName: fields.submittedByName, receiptDate: fields.receiptDate, notes: fields.notes });
         ids.push(event._id);
       }
-      return { submissionId: ids[0], acknowledgementIds: ids };
+      return { submissionId: ids[0], acknowledgementIds: ids, recordedQuantities: fields.lines, recordedAt: new Date().toISOString() };
     });
   }
   async acknowledgementCorrection(actor: Actor, operation: string, lineId: string, input: unknown) {
@@ -93,13 +122,15 @@ export class MaterialPlatform extends Platform {
       quantity(fields.receivedQuantity, line.unit!);
       const event = this.event(actor, c, lineId, fields.reason);
       await repo.insert("workshop_acknowledgements", { ...event, grantId: actor.grantId, revision: prior.revision + 1, revisionKind: "CORRECTION", acknowledgedQty: bson(fields.receivedQuantity), declaredRepName: fields.submittedByName, receiptDate: fields.receiptDate, notes: fields.notes });
-      return { submissionId: event._id };
+      return { submissionId: event._id, recordedQuantities: [{ lineId, receivedQuantity: fields.receivedQuantity, unit: line.unit }], recordedAt: event.recordedAt.toISOString() };
     });
   }
   async returnReport(actor: Actor, operation: string, input: unknown) {
     this.assertWorkshop(actor); const fields = v.returnInput.parse(input);
+    if (fields.returnReference?.trim()) normalizeReference(fields.returnReference);
     return this.mutate(actor, operation, "WORKSHOP_RETURN_REPORTED", actor.challanId, fields, async (repo, c, evidence) => {
       this.checkDate(fields.returnDispatchDate, c);
+      const warnings = duplicateWarnings(duplicateReturnReferences(evidence, fields.returnReference));
       const submissionId = randomUUID(), reportIds: string[] = [], seen = new Set<string>();
       for (const item of fields.lines) {
         guard(!seen.has(item.lineId), "VALIDATION_FAILED", "A material line appears twice.", 422); seen.add(item.lineId);
@@ -112,11 +143,12 @@ export class MaterialPlatform extends Platform {
         await repo.insert("workshop_return_reports", { ...event, grantId: actor.grantId, reportGroupId, submissionId, revision: 1, revisionKind: "ORIGINAL", claimedQty: bson(item.reportedQuantity), declaredRepName: fields.submittedByName, returnDispatchDate: fields.returnDispatchDate, returnReference: fields.returnReference, notes: fields.notes });
         reportIds.push(reportGroupId);
       }
-      return { submissionId, reportLineIds: reportIds };
+      return { submissionId, reportLineIds: reportIds, warnings, recordedQuantities: fields.lines, recordedAt: new Date().toISOString() };
     });
   }
   async returnRevision(actor: Actor, operation: string, reportLineId: string, input: unknown) {
     this.assertWorkshop(actor); const fields = v.returnRevisionInput.parse(input);
+    if (fields.returnReference?.trim()) normalizeReference(fields.returnReference);
     return this.mutate(actor, operation, `WORKSHOP_REPORT_REVISED:${reportLineId}`, actor.challanId, fields, async (repo, c, evidence) => {
       this.checkDate(fields.returnDispatchDate, c);
       const prior = latest(evidence.reports.filter(r => r.reportGroupId === reportLineId));
@@ -134,7 +166,7 @@ export class MaterialPlatform extends Platform {
       }
       const event = this.event(actor, c, line._id, fields.reason);
       await repo.insert("workshop_return_reports", { ...event, grantId: actor.grantId, reportGroupId: reportLineId, submissionId: event._id, revision: prior.revision + 1, revisionKind: fields.action, claimedQty: bson(fields.action === "WITHDRAWAL" ? "0" : fields.reportedQuantity!), declaredRepName: fields.submittedByName, returnDispatchDate: fields.returnDispatchDate, returnReference: fields.returnReference, notes: fields.notes });
-      return { submissionId: event._id, reportLineId };
+      return { submissionId: event._id, reportLineId, recordedQuantities: [{ lineId: line._id, reportedQuantity: fields.action === "WITHDRAWAL" ? "0" : fields.reportedQuantity!, unit: line.unit }], recordedAt: event.recordedAt.toISOString(), warnings: duplicateWarnings(duplicateReturnReferences(evidence, fields.returnReference, reportLineId)) };
     });
   }
   async inspect(actor: Actor, operation: string, challanId: string, reportLineId: string, input: unknown) {
@@ -235,11 +267,29 @@ export class MaterialPlatform extends Platform {
     this.assertManufacturer(actor); const fields = v.metadataCorrectionInput.parse(input);
     return this.mutate(actor, operation, `MATERIAL_METADATA_CORRECTED:${lineId}`, challanId, fields, async (repo, c, evidence) => {
       const line = this.line(evidence, lineId);
-      guard(fields.unitMaterialValue !== undefined || fields.category !== undefined, "VALIDATION_FAILED", "Choose a value or classification to correct.", 422);
+      guard(fields.unitMaterialValue !== undefined || fields.category !== undefined || fields.dispatchDate !== undefined || fields.expectedReturnDate !== undefined, "VALIDATION_FAILED", "Choose a value, classification or deadline basis to correct.", 422);
       if (fields.unitMaterialValue != null) unitValue(fields.unitMaterialValue);
-      await this.audit(repo, actor, "MATERIAL_METADATA_PREVIOUS_VALUE", lineId, challanId, { unitMaterialValue: line.unitValue?.toString() ?? null, category: line.materialCategory, reason: fields.reason });
+      const beforeDeadlines = deadlineRows(c, evidence.lines, evidence.effective);
+      const dispatchDate = fields.dispatchDate ?? c.dispatchDate!;
+      const expectedReturnDate = fields.expectedReturnDate === undefined ? c.expectedReturnDate : fields.expectedReturnDate;
+      guard(dispatchDate <= v.businessToday() && (!expectedReturnDate || expectedReturnDate >= dispatchDate), "VALIDATION_FAILED", "Check the corrected dispatch and expected-return dates.", 422);
+      if (fields.dispatchDate !== undefined && fields.dispatchDate !== c.dispatchDate) {
+        const dates = [...evidence.acknowledgements.map(a => a.receiptDate), ...evidence.reports.map(r => r.returnDispatchDate), ...evidence.movements.filter(m => m.kind.startsWith("PHYSICAL_RECEIPT")).map(m => m.eventDate)];
+        guard(dates.every(date => date >= dispatchDate), "CORRECTION_CONFLICT", "Corrected dispatch cannot follow existing receipt or workshop evidence.");
+        for (const e of evidence.effective) {
+          const prior = evidence.movements.filter(m => m.lineId === e.line._id && m.kind.startsWith("DISPATCH")).sort((a, b) => a.aggregateRevision - b.aggregateRevision).at(-1)!;
+          await repo.insert("material_movement_events", { ...this.event(actor, c, e.line._id, fields.reason), rootEventId: prior.rootEventId, kind: "DISPATCH_ADJUSTED", revision: prior.revision + 1, qtyDelta: bson("0"), acceptedDelta: bson("0"), rejectedDelta: bson("0"), eventDate: dispatchDate, provenance: "MANUFACTURER_MANUAL" });
+        }
+      }
+      await this.audit(repo, actor, "MATERIAL_METADATA_PREVIOUS_VALUE", lineId, challanId, { unitMaterialValue: line.unitValue?.toString() ?? null, category: line.materialCategory, dispatchDate: c.dispatchDate, expectedReturnDate: c.expectedReturnDate, reason: fields.reason });
+      if (fields.dispatchDate !== undefined || fields.expectedReturnDate !== undefined) await repo.set("challans", c._id, { dispatchDate, expectedReturnDate });
       await repo.set("challan_lines", lineId, { ...(fields.unitMaterialValue !== undefined ? { unitValue: fields.unitMaterialValue === null ? null : bson(fields.unitMaterialValue) } : {}), ...(fields.category ? { materialCategory: fields.category } : {}), updatedAt: new Date() });
-      if (fields.category) await repo.insert("deadline_snapshots", { _id: randomUUID(), challanId: c._id, policyVersion: "UNVERIFIED", applicability: fields.category === "EXEMPT" ? "NOT_APPLICABLE" : "REQUIRES_REVIEW", basis: c.dispatchSource === "DIRECT_SUPPLIER" ? "WORKSHOP_RECEIPT_DATE" : "DISPATCH_DATE", evaluatedAt: new Date() });
+      if (fields.category || fields.dispatchDate !== undefined || fields.expectedReturnDate !== undefined) {
+        const after = await loadEvidence(repo, { ...c, dispatchDate, expectedReturnDate });
+        const afterDeadlines = deadlineRows({ ...c, dispatchDate, expectedReturnDate }, after.lines, after.effective);
+        const applicability = afterDeadlines.every(d => d.applicability === "NOT_APPLICABLE") ? "NOT_APPLICABLE" : afterDeadlines.some(d => d.applicability === "REQUIRES_REVIEW") ? "REQUIRES_REVIEW" : "APPLICABLE";
+        await repo.insert("deadline_snapshots", { _id: randomUUID(), challanId: c._id, policyVersion: DEADLINE_POLICY, applicability, basis: c.dispatchSource === "DIRECT_SUPPLIER" ? "WORKSHOP_RECEIPT_DATE" : "DISPATCH_DATE", evaluatedAt: new Date(), before: beforeDeadlines, after: afterDeadlines, reason: fields.reason });
+      }
       return { lineId };
     }, ["ACTIVE", "CLOSED"]);
   }

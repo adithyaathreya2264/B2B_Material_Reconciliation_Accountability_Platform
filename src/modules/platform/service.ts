@@ -9,6 +9,11 @@ import * as v from "./validation";
 import { actorInput, normalizeReference, numbering, WORKSHOP_MAX_LINK_SECONDS } from "./policy";
 import { getApplicationOrigin } from "@/infrastructure/config";
 import { draftIssues } from "./draft-review";
+import { semanticBasis } from "../reconciliation/domain/evidence-basis";
+import { recordTransactionAttempt } from "@/infrastructure/http/observability";
+import { reportingProjections } from "./projections";
+import { deadlineRows } from "./queries";
+import { DEADLINE_POLICY } from "./deadlines";
 
 function canonical(input: unknown): string {
   if (Array.isArray(input)) return `[${input.map(canonical).join(",")}]`;
@@ -25,6 +30,7 @@ export class Platform {
     actorInput.parse(actor);
     const session = this.client.startSession();
     try { return await session.withTransaction(async () => {
+      recordTransactionAttempt();
       const repo = repository(this.db, actor, session);
       await this.authorize(repo, actor, false);
       return query(repo);
@@ -32,9 +38,15 @@ export class Platform {
     finally { await session.endSession(); }
   }
   async authorize(repo: Repository, actor: Actor, lock: boolean, command?: string) {
-    if (actor.kind === "MANUFACTURER") {
+    if (actor.kind === "MANUFACTURER" || actor.kind === "MCP") {
       const membership = lock ? await repo.lockMembership(actor.membershipId, actor.userId) : await repo.one("memberships", { _id: actor.membershipId, userId: actor.userId, status: "ACTIVE" });
       guard(membership, "ACCESS_DENIED", "Workspace access is unavailable.", 403);
+      if (actor.kind === "MCP") {
+        const grant = lock ? await repo.lockMcpGrant(actor.grantId) : await repo.one("mcp_grants", { _id: actor.grantId, status: "ACTIVE" });
+        guard(grant && grant.expiresAt > now() && grant.userId === actor.userId && grant.membershipId === actor.membershipId && grant.issuer === actor.issuer && grant.subject === actor.subject && grant.resource === actor.resource && grant.clientId === actor.clientId && grant.authorizationGeneration === actor.authorizationGeneration, "ACCESS_DENIED", "This Claude connection is unavailable or revoked.", 403);
+        const capability = !lock ? "mcp:read" : command === "draft:create" ? "mcp:draft" : null;
+        guard(capability && grant.capabilities.includes(capability), "ACCESS_DENIED", "This Claude connection does not permit the requested operation.", 403);
+      }
     } else {
       const grant = lock ? await repo.lockGrant(actor.grantId, actor.challanId) : await repo.one("workshop_access_grants", { _id: actor.grantId, challanId: actor.challanId });
       guard(grant && !grant.revokedAt && grant.expiresAt > now() && grant.workshopId === actor.workshopId, "ACCESS_EXPIRED", "This workshop access has expired or been revoked.", 401);
@@ -55,6 +67,7 @@ export class Platform {
       return { orgId: membership.orgId };
     };
     try { return await session.withTransaction(async () => {
+      recordTransactionAttempt();
       const existing = await existingWorkspace();
       if (existing) return existing;
       const userId = randomUUID(), orgId = randomUUID(), timestamp = now();
@@ -81,7 +94,8 @@ export class Platform {
     const scope = `${actor.kind}:${actorId(actor)}`;
     const session = this.client.startSession();
     try { return await session.withTransaction(async () => {
-      const repo = repository(this.db, actor, session);
+      recordTransactionAttempt();
+      const repo = repository(this.db, actor, session, true);
       // Both first execution and successful replay serialize against revocation.
       await this.authorize(repo, actor, true, command);
       const prior = await repo.one("idempotency_records", { actorScopeKey: scope, commandType: command, idempotencyKey: operationId });
@@ -93,6 +107,7 @@ export class Platform {
       const safe = { ...result };
       delete safe.shareUrl;
       await repo.insert("idempotency_records", { _id: randomUUID(), actorScopeKey: scope, commandType: command, idempotencyKey: operationId, payloadHash, status: "COMMITTED", result: safe, createdAt: now() });
+      await repo.flush();
       return result;
     }, { readConcern: { level: "snapshot" }, writeConcern: { w: "majority" }, readPreference: "primary", maxCommitTimeMS: 10000 }); }
     finally { await session.endSession(); }
@@ -100,11 +115,14 @@ export class Platform {
   async lock(repo: Repository, actor: Actor, challanId: string, expectedRevision: string, allowed: Challan["lifecycle"][] = ["ACTIVE"]) {
     v.id.parse(challanId); v.revision.parse(expectedRevision);
     if (actor.kind === "WORKSHOP") guard(actor.challanId === challanId, "RECORD_UNAVAILABLE", "Record unavailable.", 404);
-    const before = await repo.one("challans", { _id: challanId });
-    guard(before, "RECORD_UNAVAILABLE", "Challan unavailable.", 404);
-    guard(allowed.includes(before.lifecycle), "INVALID_LIFECYCLE", "This operation is unavailable in the current challan state.");
     const updated = await repo.lockChallan(challanId, Number(expectedRevision));
-    guard(updated, "REVISION_CONFLICT", "This challan has changed. Refresh before submitting again.");
+    if (!updated) {
+      const before = await repo.one("challans", { _id: challanId });
+      guard(before, "RECORD_UNAVAILABLE", "Challan unavailable.", 404);
+      guard(allowed.includes(before.lifecycle), "INVALID_LIFECYCLE", "This operation is unavailable in the current challan state.");
+      guard(false, "REVISION_CONFLICT", "This challan has changed. Refresh before submitting again.");
+    }
+    guard(allowed.includes(updated.lifecycle), "INVALID_LIFECYCLE", "This operation is unavailable in the current challan state.");
     return updated;
   }
   event(actor: Actor, challan: Challan, lineId: string, reason?: string): Omit<EventBase, "orgId"> {
@@ -118,6 +136,16 @@ export class Platform {
   }
   assertWorkshop(actor: Actor): asserts actor is Extract<Actor, { kind: "WORKSHOP" }> {
     guard(actor.kind === "WORKSHOP", "ACCESS_DENIED", "Workshop access is required.", 403);
+  }
+  async revokeMcp(actor: Actor, operation: string) {
+    this.assertManufacturer(actor);
+    return this.execute(actor, "mcp:revoke-all", operation, {}, async repo => {
+      const grants = await repo.find("mcp_grants", { userId: actor.userId });
+      const revokedAt = now();
+      for (const grant of grants.filter(g => g.status === "ACTIVE")) await repo.set("mcp_grants", grant._id, { status: "REVOKED", revokedAt, updatedAt: revokedAt });
+      await this.audit(repo, actor, "MCP_ACCESS_REVOKED", actor.userId, undefined, { revokedCount: grants.filter(g => g.status === "ACTIVE").length });
+      return { disconnected: true, revokedAt: revokedAt.toISOString(), providerRevocation: "NOT_ESTABLISHED", reconnectRequiresFreshAuthorization: true };
+    });
   }
   async saveWorkshop(actor: Actor, operation: string, input: unknown, workshopId?: string) {
     this.assertManufacturer(actor);
@@ -142,7 +170,7 @@ export class Platform {
     });
   }
   async saveDraft(actor: Actor, operation: string, input: unknown, challanId?: string) {
-    this.assertManufacturer(actor);
+    guard(actor.kind === "MANUFACTURER" || actor.kind === "MCP" && !challanId, "ACCESS_DENIED", "Draft creation requires manufacturer or authorized Claude access.", 403);
     const fields = challanId ? v.editDraftInput.parse(input) : v.draftInput.parse(input);
     if (fields.reference != null) normalizeReference(fields.reference);
     return this.execute(actor, `draft:${challanId ?? "create"}`, operation, fields, async repo => {
@@ -156,7 +184,7 @@ export class Platform {
         await repo.set("challans", id, Object.fromEntries(Object.entries(header).filter(([key]) => key === "updatedAt" || key in fields)));
         if (fields.lines !== undefined) await repo.removeDraftLines(id);
       }
-      else await repo.insert("challans", { _id: id, ...header, lifecycle: "DRAFT", provenance: "MANUFACTURER_MANUAL", revision: 1, createdAt: timestamp });
+      else await repo.insert("challans", { _id: id, ...header, lifecycle: "DRAFT", provenance: actor.kind === "MCP" ? "MCP_DRAFT" : "MANUFACTURER_MANUAL", revision: 1, createdAt: timestamp });
       const lineIds = new Set<string>(fields.lines === undefined ? oldLines.map(l => l._id) : []);
       for (const [index, line] of (fields.lines ?? []).entries()) {
         if (line.lineId) guard(oldLines.some(l => l._id === line.lineId), "VALIDATION_FAILED", "Unknown draft line.", 422);
@@ -166,12 +194,13 @@ export class Platform {
       }
       await this.audit(repo, actor, challan ? "DRAFT_UPDATED" : "DRAFT_CREATED", id, id);
       const saved = (await repo.one("challans", { _id: id }))!;
+      if (saved.reference && saved.challanDate) await repo.set("challans", id, numbering(saved.reference, saved.challanDate));
       const savedLines = await repo.find("challan_lines", { challanId: id });
       const workshop = saved.workshopId ? await repo.one("workshops", { _id: saved.workshopId }) : null;
       const warnings: { code: string; message: string; challanId: string }[] = [];
       if (saved.reference && saved.challanDate) {
         const current = numbering(saved.reference, saved.challanDate);
-        for (const other of await repo.find("challans")) {
+        for (const other of await repo.find("challans", current)) {
           if (other._id === id || !other.reference || !other.challanDate || other.lifecycle === "CANCELLED") continue;
           const context = numbering(other.reference, other.challanDate);
           if (context.fiscalYear === current.fiscalYear && context.referenceNumber === current.referenceNumber) warnings.push({ code: "DUPLICATE_CHALLAN_REFERENCE", message: "Another challan uses this reference in the same financial year. Only one can be confirmed.", challanId: other._id });
@@ -199,9 +228,10 @@ export class Platform {
         await repo.set("challan_lines", line._id, { isFrozen: true, updatedAt: now() });
       }
       await repo.set("challans", challanId, { lifecycle: "ACTIVE", ...referencePolicy, confirmedAt: now() });
-      await repo.insert("deadline_snapshots", { _id: randomUUID(), challanId, policyVersion: "UNVERIFIED", applicability: "REQUIRES_REVIEW", basis: c.dispatchSource === "DIRECT_SUPPLIER" ? "WORKSHOP_RECEIPT_DATE" : "DISPATCH_DATE", evaluatedAt: now() });
       await this.audit(repo, actor, "DISPATCH_CONFIRMED", challanId, challanId);
-      await this.synchronize(repo, actor, { ...c, lifecycle: "ACTIVE" });
+      const evidence = await this.synchronize(repo, actor, { ...c, lifecycle: "ACTIVE" });
+      const assessments = deadlineRows({ ...c, lifecycle: "ACTIVE" }, evidence.lines, evidence.effective);
+      await repo.insert("deadline_snapshots", { _id: randomUUID(), challanId, policyVersion: DEADLINE_POLICY, applicability: assessments.every(d => d.applicability === "NOT_APPLICABLE") ? "NOT_APPLICABLE" : assessments.some(d => d.applicability === "REQUIRES_REVIEW") ? "REQUIRES_REVIEW" : "APPLICABLE", basis: c.dispatchSource === "DIRECT_SUPPLIER" ? "WORKSHOP_RECEIPT_DATE" : "DISPATCH_DATE", evaluatedAt: now(), after: assessments });
       return { challanId, revision: String(c.revision), lifecycle: "ACTIVE" };
     });
   }
@@ -214,22 +244,25 @@ export class Platform {
       }
     }
     const old = await repo.find("discrepancies", { challanId: challan._id });
+    const previousEvidence = old.some(d => d.semanticVersion !== 2) ? await repo.find("discrepancy_events", { challanId: challan._id }) : [];
     const current = new Set<string>();
+    for (const projection of reportingProjections(challan, evidence)) await repo.set("challan_line_positions", projection.lineId, projection.fields, true);
     for (const e of evidence.effective) {
       const p = e.position;
-      await repo.set("challan_line_positions", e.line._id, { challanId: challan._id, unit: e.line.unit!, dispatchedTotal: bson(p.dispatched), acceptedTotal: bson(p.accepted), rejectedTotal: bson(p.rejected), outstandingTotal: bson(p.outstanding), workshopAckQty: p.acknowledged === null ? null : bson(p.acknowledged), workshopClaimedTotal: bson(p.claimed), workshopPositionState: p.workshopPositionState, projectionVersion: challan.revision, updatedAt: now() }, true);
       for (const conflict of p.conflicts) {
         current.add(conflict.fingerprint);
         const prior = old.find(d => d.fingerprint === conflict.fingerprint);
         const basis = conflict.family === "ACK_MISMATCH" ? { acknowledgement: e.acknowledgement, dispatched: p.dispatched } : conflict.family === "RETURN_MISMATCH" ? { report: e.reports.find(r => conflict.fingerprint.endsWith(r.id)), receipts: e.receipts.filter(r => conflict.fingerprint.endsWith(r.reportId ?? "__")) } : { quantity: conflict.quantity };
-        const evidenceHash = hash({ fingerprint: conflict.fingerprint, family: conflict.family, quantity: conflict.quantity, basis });
-        const unchanged = prior && (prior.evidenceHash === evidenceHash || prior.quantity === conflict.quantity && prior.evidenceHash === hash({ conflict: { ...conflict, estimatedValue: prior.estimatedValue }, basis }));
+        const materialHash = (input: unknown) => hash({ fingerprint: conflict.fingerprint, family: conflict.family, quantity: conflict.quantity, basis: semanticBasis(conflict.family, input) });
+        const evidenceHash = materialHash(basis);
+        const priorBasis = prior && previousEvidence.filter(e => e.discrepancyId === prior._id && e.evidence?.basis).at(-1)?.evidence?.basis;
+        const unchanged = prior && (prior.evidenceHash === evidenceHash || prior.quantity === conflict.quantity && priorBasis && materialHash(priorBasis) === materialHash(basis));
         const status: Discrepancy["status"] = !prior ? "OPEN" : unchanged && prior.condition === "ACTIONABLE" ? prior.status : prior.status === "RECONCILED" || prior.status === "EXPLAINED" ? "REOPENED" : prior.status;
         const id = prior?._id ?? randomUUID();
-        const data = { challanId: challan._id, workshopId: challan.workshopId!, lineId: e.line._id, ...conflict, status, condition: "ACTIONABLE" as const, evidenceHash, updatedAt: now() };
-        if (prior) await repo.set("discrepancies", id, data);
-        else await repo.insert("discrepancies", { _id: id, ...data, createdAt: now() });
-        if (!prior || !unchanged || prior.status !== status || prior.condition !== "ACTIONABLE") await repo.insert("discrepancy_events", { _id: randomUUID(), challanId: challan._id, discrepancyId: id, status, note: "Material evidence updated.", evidence: { ...conflict, basis, evidenceHash }, actorKind: actor.kind, actorId: actorId(actor), recordedAt: now() });
+        const data = { challanId: challan._id, workshopId: challan.workshopId!, lineId: e.line._id, ...conflict, status, condition: "ACTIONABLE" as const, evidenceHash, semanticVersion: 2 as const, updatedAt: now() };
+        if (prior && (prior.evidenceHash !== evidenceHash || prior.status !== status || prior.condition !== "ACTIONABLE" || prior.estimatedValue !== conflict.estimatedValue)) await repo.set("discrepancies", id, data);
+        else if (!prior) await repo.insert("discrepancies", { _id: id, ...data, createdAt: now() });
+        if (!prior || !unchanged || prior.status !== status || prior.condition !== "ACTIONABLE") await repo.insert("discrepancy_events", { _id: randomUUID(), challanId: challan._id, discrepancyId: id, status, note: "Material evidence updated.", evidence: { ...conflict, basis, evidenceHash, semanticVersion: 2 }, actorKind: actor.kind, actorId: actorId(actor), recordedAt: now() });
       }
     }
     for (const prior of old.filter(d => !current.has(d.fingerprint) && d.condition !== "CLEARED")) {
@@ -246,13 +279,15 @@ export class Platform {
     for (const e of evidence.effective) {
       const candidates = [
         ...(e.acknowledgement && quantity(e.acknowledgement.quantity, e.line.unit!) === quantity(e.position.dispatched, e.line.unit!) ? [{ action: "ACK_FIRST_MUTUAL_MATCH", id: e.line._id, quantity: e.position.dispatched }] : []),
-        ...e.position.returnStates.filter(r => r.status === "MATCHED" && e.position.conflicts.length === 0).map(r => ({ action: "RETURN_FIRST_MUTUAL_MATCH", id: r.reportId, quantity: r.reported })),
+        ...e.position.returnStates.filter(r => r.status === "MATCHED" && !e.position.conflicts.some(conflict =>
+          conflict.fingerprint.endsWith(`:${r.reportId}`) || ["OVER_RETURN_CLAIM", "AGGREGATE_INCONSISTENCY"].includes(conflict.family)
+        )).map(r => ({ action: "RETURN_FIRST_MUTUAL_MATCH", id: r.reportId, quantity: r.reported })),
       ];
       for (const match of candidates) if (!await repo.one("audit_events", { challanId: challan._id, action: match.action, targetId: match.id })) {
         await repo.insert("audit_events", { _id: randomUUID(), challanId: challan._id, actorKind: actor.kind, actorId: actorId(actor), action: match.action, targetType: "reconciliation_subject", targetId: match.id, metadata: { lineId: e.line._id, quantity: match.quantity, unit: e.line.unit, independent: true }, recordedAt: now() });
       }
     }
-    return evidence;
+    return { ...evidence, challan };
   }
   async issueGrant(actor: Actor, operation: string, challanId: string, input: unknown) {
     this.assertManufacturer(actor); const fields = v.grantInput.parse(input);
