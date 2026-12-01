@@ -1,0 +1,25 @@
+"use client";
+import Link from "next/link";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { useReducedMotion } from "motion/react";
+import { ArrowUpRight, CalendarClock, ClipboardList, TriangleAlert } from "lucide-react";
+import type { dashboardSummary, workshopSummaries } from "@/modules/platform/queries";
+import { rupees } from "./display";
+import { visualPercent } from "./visual-geometry";
+type Summary = Awaited<ReturnType<typeof dashboardSummary>>;
+type Workshops = Awaited<ReturnType<typeof workshopSummaries>>;
+export function OverviewVisuals({ summary, workshops }: { summary: Summary; workshops: Workshops }) {
+  const reduced = useReducedMotion();
+  // Relative chart geometry only: currency labels retain exact backend strings.
+  const known = workshops.filter(w => w.knownOutstandingValue !== null);
+  const largest = known.reduce((max, w) => {
+    const cents = (v: string) => { const [a, b = ""] = v.split("."); return BigInt(a) * 100n + BigInt(b.padEnd(2, "0")); };
+    return cents(w.knownOutstandingValue!) > cents(max) ? w.knownOutstandingValue! : max;
+  }, "0.00");
+  const chart = known.map(w => ({ name: w.name, exact: rupees(w.knownOutstandingValue), value: visualPercent(w.knownOutstandingValue!, largest) }));
+  const current = summary.currentReconciliation;
+  const rate = current.returnSubjects ? current.matchedReturns / current.returnSubjects * 100 : null;
+  return <><div className="action-center"><div><span className="eyebrow">YOUR NEXT MOVE</span><h2>Keep material moving.</h2><p>Review the records that need your attention.</p></div><Link href="/challans?lifecycle=DRAFT"><ClipboardList size={19} aria-hidden="true" /><span><strong>{summary.counts.challans.find(c => c._id === "DRAFT")?.count ?? 0}</strong> drafts to review</span><ArrowUpRight size={16} aria-hidden="true" /></Link><Link href="/dashboard?queue=ACKNOWLEDGEMENT#pending"><TriangleAlert size={19} aria-hidden="true" /><span><strong>{summary.missingAcknowledgementCount}</strong> awaiting acknowledgement</span><ArrowUpRight size={16} aria-hidden="true" /></Link><Link href="/deadlines"><CalendarClock size={19} aria-hidden="true" /><span>Review deadline assessments</span><ArrowUpRight size={16} aria-hidden="true" /></Link></div>
+    <div className="insight-grid"><section className="panel exposure-chart"><div className="section-head"><div><span className="eyebrow">MATERIAL EXPOSURE</span><h2>Outstanding by workshop</h2></div><Link href="/workshops" aria-label="View workshop directory"><ArrowUpRight size={19} /></Link></div><p>Known values in the workshop preview · up to 10 partners</p>{chart.length ? <><div className="chart-canvas" aria-label="Known outstanding value by workshop"><ResponsiveContainer width="100%" height="100%" minWidth={0}><BarChart data={chart} layout="vertical" margin={{ top: 6, right: 12, left: 0, bottom: 0 }} accessibilityLayer><CartesianGrid horizontal={false} stroke="#E1E4DA" strokeDasharray="3 4" /><XAxis type="number" domain={[0, 100]} hide /><YAxis type="category" dataKey="name" width={122} tick={{ fontSize: 12, fill: "#60665C" }} tickLine={false} axisLine={false} /><Tooltip cursor={{ fill: "#F0F1E9" }} content={({ active, payload }) => active && payload?.[0] ? <div className="chart-tooltip"><strong>{payload[0].payload.name}</strong><span>{payload[0].payload.exact}</span></div> : null} /><Bar dataKey="value" fill="#192018" radius={[0, 4, 4, 0]} maxBarSize={22} isAnimationActive={!reduced} animationDuration={550} /></BarChart></ResponsiveContainer></div><details className="chart-data"><summary>Exact workshop values</summary><dl>{chart.map((w, i) => <div className="review-field" key={`${w.name}:${i}`}><dt>{w.name}</dt><dd>{w.exact}</dd></div>)}</dl></details></> : <div className="empty"><h3>No workshop values yet</h3><p>Confirmed material positions will appear here. Unknown valuations stay separate.</p><Link href="/workshops">Register a workshop</Link></div>}</section>
+    <section className="panel reconciliation-insight"><span className="eyebrow">INDEPENDENT AGREEMENT</span><h2>Return reconciliation</h2><div className="reconciliation-rate">{rate === null ? "—" : `${rate.toFixed(1)}%`}</div><p>{current.matchedReturns} of {current.returnSubjects} current return reports matched</p><div className="rate-track" role="img" aria-label={`${current.matchedReturns} matched of ${current.returnSubjects} return reports`}><span style={{ width: `${rate ?? 0}%` }} /></div><p className="insight-footnote">Active and closed challans. Withdrawn reports excluded. No reports is not a 100% reconciliation rate.</p><Link href="/discrepancies">Investigate differences <ArrowUpRight size={15} aria-hidden="true" /></Link><div className="deadline-mini"><h3>Deadline distribution</h3>{summary.deadlineCounts.length ? summary.deadlineCounts.map(row => <Link key={row._id} href={`/deadlines?status=${row._id}`}><span>{row._id.replaceAll("_", " ")}</span><strong>{row.count}</strong></Link>) : <p>No assessments yet.</p>}</div></section></div></>;
+}
