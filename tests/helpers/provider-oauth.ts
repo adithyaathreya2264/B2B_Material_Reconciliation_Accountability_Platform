@@ -102,7 +102,7 @@ export async function verifyProviderOAuth(page: Page, clerk: ReturnType<typeof c
     const required = ["list_workshops", "create_challan_draft", "get_challan_details", "list_outstanding_materials", "list_discrepancies", "list_upcoming_deadlines"];
     if (!required.every(name => tools.tools.some(tool => tool.name === name))) throw new Error("Business tool inventory incomplete.");
     const denied = await client.callTool({ name: "list_workshops", arguments: {} });
-    if (!denied.isError || !JSON.stringify(denied.content).includes("MCP_AUTHORIZATION_GENERATION_UNVERIFIED")) throw new Error("Unverified business connection was not safely denied.");
+    if (!denied.isError || !JSON.stringify(denied.content).includes("MCP_APPROVAL_REQUIRED")) throw new Error("Unverified business connection was not safely denied.");
     await client.close(); client = undefined;
     const protectedRequest = (token: string) => fetch(resource, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
     const idToken = (valid as unknown as { id_token?: string }).id_token;

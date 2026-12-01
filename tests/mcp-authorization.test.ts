@@ -1,17 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isClerkAuthInfo, toClerkAuthInfo, withClerkMcpAuth, type ClerkOAuthClient } from "@clerk/mcp-tools/next";
+import { AppError } from "../src/modules/platform/errors";
 import { requireMcpActor } from "../src/infrastructure/mcp/authorization";
 const origin = "https://mcp-fixture.example.test", resource = `${origin}/mcp`;
 afterEach(() => vi.unstubAllEnvs());
 function configure() {
   vi.stubEnv("NEXT_PUBLIC_APP_URL", origin);
   vi.stubEnv("MCP_RESOURCE_URL", resource);
+  vi.stubEnv("NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY", "pk_test_" + Buffer.from("fixture.clerk.accounts.dev$").toString("base64"));
 }
 function verifiedAuth() {
   return { isAuthenticated: true as const, tokenType: "oauth_token" as const, clientId: "fixture-client", userId: "fixture-user", subject: "fixture-user", id: "fixture-token-id", scopes: ["profile"], getToken: async () => "synthetic-token" };
 }
 describe("Clerk MCP adapter resource binding", () => {
-  it("accepts actual SDK middleware metadata without its optional resource field, then reports the separate activation gate", async () => {
+  it("accepts actual SDK middleware metadata without its optional resource field, then requests explicit credential approval", async () => {
     configure();
     let checkedAudience = false, checkedProvenance = false;
     const client: ClerkOAuthClient = { async authenticateRequest(_request, options) {
@@ -24,7 +26,9 @@ describe("Clerk MCP adapter resource binding", () => {
       checkedProvenance = isClerkAuthInfo(auth);
       expect(auth?.resource).toBeUndefined();
       expect(auth?.resourceMetadataUrl).toBe(`${origin}/.well-known/oauth-protected-resource/mcp`);
-      await expect(requireMcpActor(auth)).rejects.toMatchObject({ code: "MCP_AUTHORIZATION_GENERATION_UNVERIFIED", status: 403 });
+      const resolve = vi.fn(async () => { throw new AppError("MCP_APPROVAL_REQUIRED", "Approve in application settings.", 403); });
+      await expect(requireMcpActor(auth, resolve)).rejects.toMatchObject({ code: "MCP_APPROVAL_REQUIRED", status: 403 });
+      expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ issuer: "https://fixture.clerk.accounts.dev", subject: "fixture-user", clientId: "fixture-client", resource, credentialDigest: expect.stringMatching(/^[a-f0-9]{64}$/) }));
       return new Response(null, { status: 204 });
     }, { resourceUrl: resource, requiredScopes: ["profile"], discoverable: false, clerkClient: client });
     const response = await handler(new Request(resource, { headers: { Authorization: "Bearer synthetic-token" } }));

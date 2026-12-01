@@ -11,6 +11,7 @@ import * as v from "@/modules/platform/validation";
 import { listFilters } from "@/infrastructure/http/list-filters";
 import { observeRequest } from "./observability";
 import { sourceLimitKey } from "./source-limit";
+import { approveMcpConnection, mcpConnectionView } from "@/modules/platform/mcp-connections";
 type Context = { params: Promise<{ path: string[] }> };
 export type MaterialApiDependencies = {
   platform(): Promise<MaterialPlatform>;
@@ -116,12 +117,13 @@ return async function handler(request: Request, context: Context) { return obser
         if (key === "integrations/mcp") {
           const grants = await repo.find("mcp_grants", { userId: actor.userId });
           const active = grants.filter(g => g.status === "ACTIVE" && g.expiresAt > new Date());
-          return response({ connected: active.length > 0, status: active.length ? "CONNECTED" : "DISCONNECTED", resourceUrl: process.env.MCP_RESOURCE_URL, businessToolsEnabled: active.length > 0, providerGenerationVerification: "PENDING", connections: grants.map(g => ({ connectionId: g._id, status: g.status, expiresAt: g.expiresAt, capabilities: g.capabilities })) });
+          return response({ connected: active.length > 0, status: active.length ? "CONNECTED" : "DISCONNECTED", resourceUrl: process.env.MCP_RESOURCE_URL, businessToolsEnabled: active.length > 0, authorizationMode: "EXPLICIT_CREDENTIAL_APPROVAL", providerGenerationVerification: "NOT_USED", connections: grants.map(mcpConnectionView) });
         }
         throw new AppError("RECORD_UNAVAILABLE", "Route unavailable.", 404);
       });
     }
     const operation = operationId(request);
+    if (key === "integrations/mcp/approve" && method === "POST") { const fields = z.object({ connectionId: v.id }).strict().parse(input); return response(await approveMcpConnection(service, actor, operation, fields.connectionId)); }
     if (key === "integrations/mcp/revoke" && method === "POST") { z.object({}).strict().parse(input); return response(await service.revokeMcp(actor, operation)); }
     if (key === "organizations/current" && method === "PATCH") {
       const profile = v.profile.parse(input);

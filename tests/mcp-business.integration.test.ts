@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { WorkflowFixture } from "./helpers/workflow-fixture";
 import type { Actor } from "../src/modules/platform/model";
+import { resolveMcpConnection, approveMcpConnection } from "../src/modules/platform/mcp-connections";
 import { digest } from "../src/modules/platform/service";
 import { businessToolSchemas, executeBusinessTool, type BusinessTool } from "../src/infrastructure/mcp/business";
 describe.skipIf(!process.env.TEST_RUNTIME_MONGODB_URI)("shared MCP business commands on isolated Atlas fixtures", () => {
@@ -16,6 +17,44 @@ describe.skipIf(!process.env.TEST_RUNTIME_MONGODB_URI)("shared MCP business comm
     const result = await executeBusinessTool(f.service, actor, tool, input);
     return { failed: result.isError, ...JSON.parse(result.content[0].text) };
   }
+  it("activates an explicitly approved credential, supports same-client reconnect and never reactivates a revoked credential", async () => {
+    const owner = await f.owner("approval"), identity = f.identities.get(owner.userId)!;
+    const credential = { ...identity, clientId: "same-reusable-oauth-client", resource: "http://localhost:3000/mcp", credentialDigest: digest("synthetic-bearer-first") };
+    await expect(resolveMcpConnection(f.service, credential)).rejects.toMatchObject({ code: "MCP_APPROVAL_REQUIRED" });
+    const grants = () => f.service.read(owner, r => r.find("mcp_grants", { userId: owner.userId }));
+    const first = (await grants())[0];
+    expect(first.authorizationState).toBe("PENDING");
+    expect(JSON.stringify(await grants())).not.toContain("synthetic-bearer-first");
+    const foreign = await f.owner("approval-foreign");
+    await expect(approveMcpConnection(f.service, foreign, randomUUID(), first._id)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    await approveMcpConnection(f.service, owner, randomUUID(), first._id);
+    const oldActor = await resolveMcpConnection(f.service, credential);
+    expect((await call(oldActor, "list_workshops", {})).failed).toBe(false);
+    const draft = { operationId: randomUUID(), reference: "APPROVED-CONNECTION-DRAFT" };
+    expect((await call(oldActor, "create_challan_draft", draft)).failed).toBe(false);
+    await f.service.revokeMcp(owner, randomUUID());
+    await expect(resolveMcpConnection(f.service, credential)).rejects.toMatchObject({ code: "MCP_CONNECTION_REVOKED" });
+    await expect(approveMcpConnection(f.service, owner, randomUUID(), first._id)).rejects.toMatchObject({ code: "ACCESS_DENIED" });
+    expect((await call(oldActor, "create_challan_draft", draft)).error.code).toBe("ACCESS_DENIED");
+    const refreshed = { ...credential, credentialDigest: digest("synthetic-bearer-refreshed") };
+    await expect(resolveMcpConnection(f.service, refreshed)).rejects.toMatchObject({ code: "MCP_APPROVAL_REQUIRED" });
+    const next = (await grants()).find(g => g.authorizationState === "PENDING")!;
+    await approveMcpConnection(f.service, owner, randomUUID(), next._id);
+    const freshActor = await resolveMcpConnection(f.service, refreshed);
+    expect(freshActor.clientId).toBe(oldActor.clientId);
+    expect(freshActor.authorizationGeneration).not.toBe(oldActor.authorizationGeneration);
+    expect((await call(freshActor, "list_workshops", {})).failed).toBe(false);
+    await expect(resolveMcpConnection(f.service, credential)).rejects.toMatchObject({ code: "MCP_CONNECTION_REVOKED" });
+  });
+  it("deduplicates pending requests and serializes approval against disconnect", async () => {
+    const owner = await f.owner("approval-race"), identity = f.identities.get(owner.userId)!;
+    const credential = { ...identity, clientId: "reusable-race-client", resource: "http://localhost:3000/mcp", credentialDigest: digest("synthetic-race-bearer") };
+    await Promise.allSettled([resolveMcpConnection(f.service, credential), resolveMcpConnection(f.service, credential)]);
+    const grants = await f.service.read(owner, r => r.find("mcp_grants", { userId: owner.userId }));
+    expect(grants).toHaveLength(1);
+    await Promise.allSettled([approveMcpConnection(f.service, owner, randomUUID(), grants[0]._id), f.service.revokeMcp(owner, randomUUID())]);
+    await expect(resolveMcpConnection(f.service, credential)).rejects.toMatchObject({ code: "MCP_CONNECTION_REVOKED" });
+  });
   it("implements the six strict tools, persistent idempotent MCP drafts and allowlisted reads", async () => {
     const { owner, actor } = await connection();
     const workshop = await f.service.saveWorkshop(owner, randomUUID(), { name: "MCP fixture workshop", processingType: "Plating", notes: "PRIVATE_NOTE_DO_NOT_EXPOSE" });

@@ -142,7 +142,7 @@ export class Platform {
     return this.execute(actor, "mcp:revoke-all", operation, {}, async repo => {
       const grants = await repo.find("mcp_grants", { userId: actor.userId });
       const revokedAt = now();
-      for (const grant of grants.filter(g => g.status === "ACTIVE")) await repo.set("mcp_grants", grant._id, { status: "REVOKED", revokedAt, updatedAt: revokedAt });
+      for (const grant of grants.filter(g => g.status === "ACTIVE" || g.authorizationState === "PENDING")) await repo.set("mcp_grants", grant._id, { status: "REVOKED", authorizationState: "REVOKED", revokedAt, updatedAt: revokedAt });
       await this.audit(repo, actor, "MCP_ACCESS_REVOKED", actor.userId, undefined, { revokedCount: grants.filter(g => g.status === "ACTIVE").length });
       return { disconnected: true, revokedAt: revokedAt.toISOString(), providerRevocation: "NOT_ESTABLISHED", reconnectRequiresFreshAuthorization: true };
     });
