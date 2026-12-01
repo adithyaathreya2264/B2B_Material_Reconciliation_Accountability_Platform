@@ -5,6 +5,7 @@ import { mcpOptions } from "@/infrastructure/mcp/options";
 import { unavailable } from "@/infrastructure/http/unavailable";
 import { ConfigurationError, getMcpResourceUrl } from "@/infrastructure/config";
 import { registerBusinessTools } from "@/infrastructure/mcp/register";
+import { mcpBusinessActivation } from "@/infrastructure/mcp/authorization";
 import { boundedBody, errorResponse } from "@/infrastructure/http/api";
 import { observeRequest, recordOutcome } from "@/infrastructure/http/observability";
 import { platform } from "@/infrastructure/auth";
@@ -23,7 +24,7 @@ const probe = createMcpHandler((server) => {
     if (!isClerkAuthInfo(ctx.http?.authInfo)) {
       return { isError: true, content: [{ type: "text", text: "Authentication required." }] };
     }
-    return { content: [{ type: "text", text: JSON.stringify({ connected: true, businessToolsEnabled: false }) }] };
+    return { content: [{ type: "text", text: JSON.stringify({ connected: true, ...mcpBusinessActivation }) }] };
   });
 });
 

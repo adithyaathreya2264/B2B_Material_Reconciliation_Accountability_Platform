@@ -15,7 +15,10 @@ const descriptions: Record<BusinessTool, string> = {
 };
 export function registerBusinessTools(server: Server) {
   for (const name of Object.keys(businessToolSchemas) as BusinessTool[]) server.registerTool(name, { description: descriptions[name], inputSchema: businessToolSchemas[name], annotations: { readOnlyHint: name !== "create_challan_draft", destructiveHint: false, idempotentHint: true, openWorldHint: false } }, async (input: unknown, context: ServerContext) => {
-    try { return await executeBusinessTool(await platform(), await requireMcpActor(context.http?.authInfo), name, input); }
+    try {
+      const actor = await requireMcpActor(context.http?.authInfo);
+      return await executeBusinessTool(await platform(), actor, name, input);
+    }
     catch (error) { return { isError: true, content: [{ type: "text" as const, text: JSON.stringify(await errorResponse(error).json()) }] }; }
   });
 }
