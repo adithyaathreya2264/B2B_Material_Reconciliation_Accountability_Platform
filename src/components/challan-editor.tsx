@@ -1,8 +1,8 @@
 "use client";
 import { useState } from "react";
-import Link from "next/link";
 import type { ChallanDetail } from "@/modules/platform/queries";
 import { Feedback, useMutation } from "./forms";
+import { WorkshopPicker } from "./workshop-picker";
 type DraftLine = { lineId?: string; materialName: string; materialCode: string; quantity: string; unit: string; category: string; unitMaterialValue: string; processingInstructions: string; notes: string };
 const blank = (): DraftLine => ({ materialName: "", materialCode: "", quantity: "", unit: "PCS", category: "UNCLASSIFIED", unitMaterialValue: "", processingInstructions: "", notes: "" });
 export function ChallanEditor({ detail, workshops, today }: { detail?: ChallanDetail; workshops: { _id: string; name: string; status: string }[]; today: string }) {
@@ -16,10 +16,10 @@ export function ChallanEditor({ detail, workshops, today }: { detail?: ChallanDe
       lines: lines.map(l => ({ ...l, materialName: l.materialName || null, quantity: l.quantity || null, unit: l.unit || null, unitMaterialValue: l.unitMaterialValue || null })), ...(detail ? { expectedRevision: detail.revision } : {}) };
     await mutation.submit(detail ? `/api/v1/challans/${detail.challanId}` : "/api/v1/challans", payload, detail ? "PATCH" : "POST", "/challans/:id");
   }}>
-    <section className="panel"><h2>Dispatch information</h2><p>Saving a draft does not change material balances. You will review and confirm dispatch separately.</p><p>Source: {detail?.provenance === "MCP_DRAFT" ? "Claude via MCP — review every interpreted field before confirming." : "Manual entry"}{detail && ` · Current saved revision ${detail.revision}`}</p>{!workshops.some(w => w.status === "ACTIVE") && <p className="notice">Register an active workshop before confirming. <Link href="/workshops">Open workshop directory</Link>. You can save this draft now.</p>}
+    <section className="panel"><h2>Dispatch information</h2><p>Saving a draft does not change material balances. You will review and confirm dispatch separately.</p><p>Source: {detail?.provenance === "MCP_DRAFT" ? "Claude via MCP — review every interpreted field before confirming." : "Manual entry"}{detail && ` · Current saved revision ${detail.revision}`}</p>
       <div className="form-grid">
         <label>Challan reference<input name="reference" maxLength={64} defaultValue={detail?.reference ?? ""} /></label>
-        <label>Workshop<select aria-label="Workshop" name="workshopId" defaultValue={detail?.workshopId ?? ""}><option value="">Select a workshop</option>{workshops.map(w => <option key={w._id} value={w._id}>{w.name}{w.status === "INACTIVE" ? " (inactive)" : ""}</option>)}</select></label>
+        <WorkshopPicker initial={workshops} selectedId={detail?.workshopId ?? ""} selectedName={detail?.workshopName} />
         <label>Challan date<input type="date" name="challanDate" defaultValue={detail ? detail.challanDate ?? "" : today} /></label>
         <label>Actual dispatch date<input type="date" name="dispatchDate" defaultValue={detail ? detail.dispatchDate ?? "" : today} /></label>
         <label>Dispatch source<select aria-label="Dispatch source" name="dispatchSource" defaultValue={detail ? detail.dispatchSource ?? "" : "PRINCIPAL_PREMISES"}><option value="">Unknown</option><option value="PRINCIPAL_PREMISES">Manufacturer premises</option><option value="DIRECT_SUPPLIER">Direct supplier delivery</option></select><small>Direct supplier statutory commencement requires verified workshop receipt evidence and policy. Assessment currently requires review.</small></label>

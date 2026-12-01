@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
+// Per-request CSP nonces must also cover public landing and workshop access pages.
+export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "B2B Material Reconciliation & Accountability Platform",
   description: "Material reconciliation and accountability for manufacturers and workshops.",
