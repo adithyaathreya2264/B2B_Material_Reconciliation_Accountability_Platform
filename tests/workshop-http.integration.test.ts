@@ -14,9 +14,9 @@ describe.skipIf(!process.env.TEST_RUNTIME_MONGODB_URI)("local Next.js workshop H
     const exchanged = await request("/api/v1/workshop-portal/exchange", "POST", { token: a.token });
     expect(exchanged.status).toBe(200);
     const cookieHeader = exchanged.headers.get("set-cookie")!;
-    expect(cookieHeader.toLowerCase()).toContain("httponly"); expect(cookieHeader.toLowerCase()).toContain("samesite=strict");
+    expect(cookieHeader.toLowerCase().includes("httponly")).toBe(true); expect(cookieHeader.toLowerCase().includes("samesite=strict")).toBe(true);
     const cookie = cookieHeader.split(";")[0];
-    const receipt = await exchanged.json(); expect(JSON.stringify(receipt)).not.toContain(a.token);
+    const receipt = await exchanged.json(); expect(JSON.stringify(receipt).includes(a.token)).toBe(false);
     const shared = await request(`/api/v1/workshop-portal/${a.actor.grantId}/challan`, "GET", undefined, cookie);
     expect(shared.status).toBe(200); expect(shared.headers.get("cache-control")).toBe("no-store");
     let c = (await shared.json()).data;

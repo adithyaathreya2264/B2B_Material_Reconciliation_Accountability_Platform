@@ -25,6 +25,45 @@ describe.skipIf(!process.env.TEST_RUNTIME_MONGODB_URI)("IMP-09–13 extended mat
     const c = await detail(a), r = c.lines.flatMap(l => l.reports ?? []).find(r => r.id === rid)!;
     await f.service.inspect(a.owner, randomUUID(), a.id, rid, { expectedRevision: c.revision, reportRevisionId: r.revisionId, inspectionState: "COMPLETE", explicitlyDisputed: false, inspectionDate: "2026-11-04", reason: "Count complete" });
   }
+  it("A-04 retains inspection and explanation after a note/reference-only revision", async () => {
+    const a = await fixture(); await ack(a); const rid = await report(a, "20"); await receipt(a, "10", "0", rid); await complete(a, rid);
+    let c = await detail(a); const d = c.discrepancies.find(d => d.family === "RETURN_MISMATCH")!;
+    await f.service.investigate(a.owner, randomUUID(), d._id, { expectedRevision: c.revision, action: "EXPLAIN", note: "The physical count is being reviewed" });
+    c = await detail(a);
+    await f.service.returnRevision(a.actor, randomUUID(), rid, { expectedRevision: c.revision, previousRevisionId: c.lines[0].reports![0].revisionId, action: "CORRECTION", reportedQuantity: "20", returnDispatchDate: "2026-11-02", returnReference: "REF-CORRECTED", submittedByName: "Corrected representative spelling", notes: "Only narrative/reference changed", reason: "Correct narrative, retain actual shipment facts" });
+    c = await detail(a); expect(c.lines[0].reports![0]).toMatchObject({ inspectionComplete: true, inspectionStale: false });
+    expect(c.discrepancies.find(row => row._id === d._id)).toMatchObject({ _id: d._id, status: "EXPLAINED", condition: "ACTIONABLE", quantity: "10" });
+    expect(c.lines[0].position!.returnStates[0].status).toBe("DISPUTED");
+  });
+  it("A-05 counts a matched subject once while an unrelated report remains disputed", async () => {
+    const a = await fixture(); await ack(a); const first = await report(a, "20"), second = await report(a, "30");
+    await receipt(a, "10", "0", second); await complete(a, second); await receipt(a, "20", "0", first);
+    let c = await detail(a); expect(c.timeline.filter(e => e.action === "RETURN_FIRST_MUTUAL_MATCH").map(e => e.targetId)).toEqual([first]);
+    await complete(a, second); c = await detail(a); expect(c.timeline.filter(e => e.action === "RETURN_FIRST_MUTUAL_MATCH").length).toBe(1);
+  });
+  it("A-06 warns about duplicate document references without blocking valid partial shipments", async () => {
+    const a = await fixture();
+    const submit = async (ref: string, amount: string) => f.service.returnReport(a.actor, randomUUID(), { expectedRevision: (await detail(a)).revision, submittedByName: "Operator", returnReference: ref, returnDispatchDate: "2026-11-02", lines: [{ lineId: a.lineId, reportedQuantity: amount }] });
+    const first = await submit("RETURN-01", "20");
+    expect(first).toMatchObject({ warnings: [], recordedQuantities: [{ lineId: a.lineId, reportedQuantity: "20" }], reports: [{ status: "AWAITING_RECEIPT", reported: "20", allocated: "0" }] });
+    const second = await submit(" return-01 ", "10");
+    expect(second).toMatchObject({ warnings: [{ code: "POSSIBLE_DUPLICATE_RETURN_REFERENCE", reportLineIds: first.reportLineIds }], reports: [{ reported: "10" }] });
+    expect((await detail(a)).lines[0].position).toMatchObject({ claimed: "30", outstanding: "500" });
+    expect(JSON.stringify(second)).not.toMatch(/unitMaterialValue|estimatedValue|outstandingValue/);
+  });
+  it("A-02 retains prior date bases, independent receipt chronology and physical quantities", async () => {
+    const a = await fixture(); await ack(a); const before = await detail(a);
+    expect(before.deadlines[0]).toMatchObject({ dueDate: "2027-11-01", basisDate: "2026-11-01", basis: "DISPATCH_DATE" });
+    await f.service.metadata(a.owner, randomUUID(), a.id, a.lineId, { expectedRevision: before.revision, dispatchDate: "2026-10-31", expectedReturnDate: "2026-11-15", reason: "Correct the original shipment date from the source document" });
+    const after = await detail(a);
+    expect(after.deadlines[0]).toMatchObject({ dueDate: "2027-10-31", basisDate: "2026-10-31" });
+    expect(after.lines[0].position).toMatchObject({ dispatched: "500", outstanding: "500" });
+    expect(after.deadlineHistory).toHaveLength(before.deadlineHistory.length + 1);
+    expect(after.deadlineHistory.find(d => d.reason)).toMatchObject({ before: [{ basisDate: "2026-11-01" }], after: [{ basisDate: "2026-10-31" }, { kind: "OPERATIONAL", dueDate: "2026-11-15" }] });
+    expect(after.movementHistory.filter(m => m.kind === "DISPATCH_ADJUSTED")).toMatchObject([{ qtyDelta: "0", eventDate: "2026-10-31", reason: "Correct the original shipment date from the source document" }]);
+    await expect(f.service.metadata(a.owner, randomUUID(), a.id, a.lineId, { expectedRevision: after.revision, dispatchDate: "2026-11-02", reason: "Invalid date after workshop receipt" })).rejects.toThrow("cannot follow");
+    expect((await detail(a)).revision).toBe(after.revision);
+  });
   it("DM-T01/INV-03 preserves incomplete drafts and cancellation without creating ledger entries", async () => {
     const o = await f.owner("draft");
     const created = await f.service.saveDraft(o, randomUUID(), {});

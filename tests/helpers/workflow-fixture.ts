@@ -14,12 +14,16 @@ export class WorkflowFixture {
   readonly issuer = "https://workflow.example.test";
   readonly identities = new Map<string, { subject: string; issuer: string }>();
   client!: MongoClient; service!: MaterialPlatform;
-  async open() {
-    this.client = await new MongoClient(process.env.TEST_RUNTIME_MONGODB_URI!, POOL_OPTIONS).connect();
+  initializationMs = 0;
+  async open(monitorCommands = false, maxPoolSize = POOL_OPTIONS.maxPoolSize) {
+    const started = performance.now();
+    if (!Number.isInteger(maxPoolSize) || maxPoolSize! < 1 || maxPoolSize! > 10) throw new Error("Invalid bounded fixture pool.");
+    this.client = await new MongoClient(process.env.TEST_RUNTIME_MONGODB_URI!, { ...POOL_OPTIONS, monitorCommands, maxPoolSize }).connect();
     await verifyRuntimeRole(this.client, process.env.TEST_DB_NAME!);
     const db = this.client.db(process.env.TEST_DB_NAME);
     if ((await inspectSchema(db)).length) throw new Error("Install the expected schema before running workflow tests.");
     this.service = new MaterialPlatform(db, this.client);
+    this.initializationMs = performance.now() - started;
   }
   async owner(label = "owner"): Promise<Owner> {
     const subject = `workflow:${this.runId}:${label}:${randomUUID()}`;
