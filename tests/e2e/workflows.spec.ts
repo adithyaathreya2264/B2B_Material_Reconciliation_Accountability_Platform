@@ -45,7 +45,7 @@ async function activeFixture(page: Page, options: { quantity?: string; unit?: st
   const c = await api(page, "challans", { reference: `E2E-${randomUUID().slice(0, 8)}`, workshopId: w.workshopId, challanDate: "2026-11-01", dispatchDate: "2026-11-01", dispatchSource: "PRINCIPAL_PREMISES", notes: "PRIVATE MANUFACTURER NOTE", lines: [{ materialName: "Fixture material", quantity: options.quantity ?? "500", unit: options.unit ?? "PCS", category: options.category ?? "INPUT", unitMaterialValue: options.value === undefined ? "150" : options.value, notes: "PRIVATE LINE NOTE" }] });
   const confirmed = await api(page, `challans/${c.challanId}/confirm`, { expectedRevision: c.revision });
   const grant = await api(page, `challans/${c.challanId}/access-links`, { expectedRevision: confirmed.revision });
-  return { id: c.challanId as string, path: `/challans/${c.challanId}`, shareUrl: grant.shareUrl as string, grantId: grant.grantId as string };
+  return { id: c.challanId as string, path: `/challans/${c.challanId}`, shareUrl: grant.shareUrl as string, grantId: grant.grantId as string, workshopId: w.workshopId as string };
 }
 test.beforeAll(async ({ browser }) => {
   test.setTimeout(180000);
@@ -65,6 +65,7 @@ test.beforeAll(async ({ browser }) => {
   }, ticket.token);
   expect(status).toBe("complete");
   await app.goto("/onboarding"); await expect(app.getByRole("heading", { name: "Set up your organization" })).toBeVisible();
+  await app.screenshot({ path: "docs/evidence/frontend-after/onboarding.png", fullPage: true });
   await app.getByLabel("Organization name").fill("Synthetic UI manufacturer"); await app.getByLabel("Owner name").fill("Synthetic owner");
   await app.getByRole("button", { name: "Create organization" }).click(); await expect(app).toHaveURL(/\/dashboard$/);
 });
@@ -236,6 +237,80 @@ test("E2E-02 UI portion/07: persisted MCP-provenance draft stays editable, mixed
   await app.getByRole("button", { name: "Save draft", exact: true }).click(); await expect(app).toHaveURL(new RegExp(`/challans/${draft.challanId}$`)); await confirm(app, app.getByRole("form", { name: "Confirm dispatch", exact: true }));
   const positions = app.locator("#positions .panel"); await expect(positions.nth(0)).toContainText("500 PCS"); await expect(positions.nth(0)).toContainText("Not valued"); await expect(positions.nth(1)).toContainText("2.125 KG"); await expect(positions.nth(1)).toContainText("₹0.00");
   await app.goto("/deadlines"); const exempt = app.locator("tr").filter({ hasText: "Exempt weight" }); await expect(exempt).toContainText("NOT APPLICABLE"); const unverified = app.locator("tr").filter({ hasText: "Unvalued pieces" }); await expect(unverified).toContainText("REQUIRES REVIEW");
+});
+
+test("Frontend enhancement: all surfaces, responsive navigation, reduced motion and authoritative chart labels", async ({ browser }) => {
+  test.setTimeout(360000);
+  const f = await activeFixture(app);
+  const draft = await api(app, "challans", { reference: `VISUAL-${run.slice(0, 8)}` });
+  const errors: string[] = [];
+  const onError = () => errors.push("Uncaught browser exception");
+  app.on("pageerror", onError);
+  try {
+    await app.goto("/dashboard");
+    await expect(app.getByRole("heading", { name: "Outstanding by workshop" })).toBeVisible();
+    await app.getByRole("button", { name: "Collapse sidebar", exact: true }).click();
+    await expect(app.locator(".workspace")).toHaveAttribute("data-collapsed", "true");
+    await expect(app.getByRole("navigation", { name: "Main navigation" }).getByRole("link", { name: "Challans", exact: true })).toBeVisible();
+    await app.getByRole("button", { name: "Expand sidebar", exact: true }).focus();
+    await app.keyboard.press("Enter");
+    await expect(app.locator(".workspace")).toHaveAttribute("data-collapsed", "false");
+    for (const [name, path] of [["overview", "/dashboard"], ["register", "/challans"], ["new-challan", "/challans/new"], ["detail", f.path], ["edit-draft", `/challans/${draft.challanId}/edit`], ["workshops", "/workshops"], ["workshop-profile", `/workshops/${f.workshopId}`], ["discrepancies", "/discrepancies"], ["deadlines", "/deadlines"], ["outstanding", "/outstanding-materials"], ["settings", "/settings"], ["integration", "/settings/integrations"]]) {
+      await app.goto(path); await expect(app.locator("h1").first()).toBeVisible();
+      await app.evaluate(async () => { await document.fonts.ready; });
+      expect(await app.evaluate(() => [...document.fonts].some(font => /figtree/i.test(font.family) && font.status === "loaded"))).toBe(true);
+      expect(await app.locator("body").evaluate(e => getComputedStyle(e).fontFamily)).toMatch(/figtree/i);
+      expect(await app.locator("h1").first().evaluate(e => getComputedStyle(e).fontWeight)).toBe("500");
+      await expect(app.locator('.table-skeleton')).toHaveCount(0);
+      expect(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await app.screenshot({ path: `docs/evidence/frontend-after/${name}.png`, fullPage: true });
+    }
+    await app.goto(f.path);
+    await expect(app.locator(".material-distribution")).toContainText("500 PCS outstanding");
+    await expect(app.locator(".material-distribution")).toContainText("Awaiting acknowledgement");
+    for (const width of [375, 768, 1024, 1440, 1920]) {
+      await app.setViewportSize({ width, height: 1000 }); await app.goto("/dashboard");
+      await expect(app.getByRole("heading", { name: "Overview", exact: true })).toBeVisible();
+      await expect(app.locator(".table-skeleton")).toHaveCount(0);
+      expect(await app.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await app.screenshot({ path: `docs/evidence/frontend-after/overview-${width}.png`, fullPage: true });
+    }
+    await app.setViewportSize({ width: 375, height: 844 });
+    await app.getByRole("button", { name: "Workspace menu", exact: true }).click();
+    await expect(app.getByRole("dialog", { name: "Workspace navigation" })).toBeVisible();
+    await expect(app.getByRole("button", { name: "Close navigation" })).toBeFocused();
+    await app.keyboard.press("Escape");
+    await expect(app.getByRole("dialog", { name: "Workspace navigation" })).not.toBeVisible();
+    await expect(app.getByRole("button", { name: "Workspace menu", exact: true })).toBeFocused();
+    await app.emulateMedia({ reducedMotion: "reduce" }); await app.goto(f.path);
+    expect(await app.locator(".workspace-main").evaluate(e => getComputedStyle(e).animationName)).toBe("none");
+    const independent = await browser.newContext({ viewport: { width: 375, height: 844 }, reducedMotion: "reduce" });
+    try { const portal = await independent.newPage(); await navigateShared(portal, f.shareUrl); await expect(portal.getByRole("heading", { name: "Fixture material", exact: true })).toBeVisible(); expect(await portal.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true); await expect(portal.locator("body")).not.toContainText("PRIVATE MANUFACTURER NOTE"); await portal.screenshot({ path: "docs/evidence/frontend-after/portal-375.png", fullPage: true }); }
+    finally { await independent.close(); }
+    expect(errors).toHaveLength(0);
+  } finally { app.off("pageerror", onError); await app.emulateMedia({ reducedMotion: "no-preference" }); await app.setViewportSize({ width: 1440, height: 1000 }); }
+});
+
+test("Frontend public authentication screens retain Clerk and narrow-screen layout", async ({ browser }) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    for (const path of ["sign-in", "sign-up"]) {
+      for (const width of [375, 1440]) {
+        await page.setViewportSize({ width, height: 1000 }); await page.goto(`/${path}`);
+        await page.waitForFunction(() => Boolean((window as unknown as { Clerk?: { loaded: boolean } }).Clerk?.loaded));
+        await expect(page.getByRole("textbox").first()).toBeVisible();
+        await page.evaluate(async () => { await document.fonts.ready; });
+        expect(await page.getByRole("textbox").first().evaluate(e => getComputedStyle(e).fontFamily)).toMatch(/figtree/i);
+        const primary = page.getByRole("button", { name: "Continue", exact: true });
+        await expect(primary).toBeVisible();
+        expect(await primary.evaluate(e => getComputedStyle(e).backgroundColor)).toBe("rgb(213, 245, 66)");
+        expect(await primary.evaluate(e => getComputedStyle(e).color)).toBe("rgb(23, 26, 20)");
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+        await page.screenshot({ path: `docs/evidence/frontend-after/${path}-${width}.png`, fullPage: true });
+      }
+    }
+  } finally { await context.close(); }
 });
 
 test("OAuth provider fixture verifies PKCE, official protocol discovery and negative token boundaries", async () => {
