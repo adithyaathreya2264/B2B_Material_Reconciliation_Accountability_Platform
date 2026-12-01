@@ -1,1 +1,2 @@
-export default function Loading() { return <main className="workspace-main" aria-busy="true"><p role="status">Loading your workspace…</p></main>; }
+import { TableSkeleton } from "@/components/presentation";
+export default function Loading() { return <main id="main" className="loading-workspace" aria-busy="true"><span className="eyebrow">MATERIAL ACCOUNTABILITY</span><h1>Loading your workspace…</h1><div className="stats">{[0,1,2,3].map(i => <article key={i}><span className="skeleton" /></article>)}</div><section className="panel"><TableSkeleton /></section></main>; }
