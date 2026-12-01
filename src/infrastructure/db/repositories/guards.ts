@@ -5,7 +5,7 @@ export const HISTORY_COLLECTIONS = Object.freeze([
   "material_movement_events", "workshop_acknowledgements", "workshop_return_reports",
   "receipt_inspections", "receipt_allocations", "discrepancy_events", "deadline_snapshots", "audit_events",
 ] as const);
-const mutable = new Set(["organizations", "memberships", "workshops", "challans", "challan_lines", "challan_line_positions", "discrepancies", "workshop_access_grants"]);
+const mutable = new Set(["organizations", "memberships", "workshops", "challans", "challan_lines", "challan_line_positions", "discrepancies", "workshop_access_grants", "mcp_grants"]);
 const tenantCollections = new Set([...mutable, ...HISTORY_COLLECTIONS, "idempotency_records", "mcp_grants"]);
 export function assertTenantCollection(name: string) {
   if (!tenantCollections.has(name)) throw new Error("Collection is not available through a tenant repository.");

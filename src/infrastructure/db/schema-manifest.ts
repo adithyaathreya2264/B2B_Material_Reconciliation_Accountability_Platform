@@ -1,5 +1,5 @@
 import { Decimal128, type Document, type IndexDescription } from "mongodb";
-export const SCHEMA_VERSION = "2026-11-30.2";
+export const SCHEMA_VERSION = "2026-12-01.3";
 const str = { bsonType: "string" };
 const uuid = { bsonType: "string", pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" };
 const when = { bsonType: "date" };
@@ -25,7 +25,7 @@ export const schemas: Record<string, { required: string[]; properties: Document;
   audit_events: { required: ["actorKind", "actorId", "action", "targetType", "targetId", "metadata", "recordedAt"], properties: { recordedAt: when, actorKind: enumeration("MANUFACTURER", "WORKSHOP", "MCP", "SYSTEM"), metadata: { bsonType: "object" } }, indexes: [{ key: { orgId: 1, recordedAt: -1, _id: -1 } }] },
   idempotency_records: { required: ["actorScopeKey", "commandType", "idempotencyKey", "payloadHash", "status", "result", "createdAt"], properties: { status: enumeration("COMMITTED"), idempotencyKey: uuid, createdAt: when, result: { bsonType: "object" } }, indexes: [{ key: { orgId: 1, actorScopeKey: 1, commandType: 1, idempotencyKey: 1 }, unique: true }] },
   deadline_snapshots: { required: ["challanId", "policyVersion", "applicability", "basis", "evaluatedAt"], properties: { challanId: uuid, applicability: enumeration("APPLICABLE", "NOT_APPLICABLE", "REQUIRES_REVIEW"), evaluatedAt: when } },
-  mcp_grants: { required: ["userId", "membershipId", "grantKey", "status", "createdAt", "updatedAt"], properties: { userId: uuid, membershipId: uuid, grantKey: str, status: enumeration("ACTIVE", "REVOKED"), createdAt: when, updatedAt: when }, indexes: [{ key: { orgId: 1, grantKey: 1 }, unique: true }] },
+  mcp_grants: { required: ["userId", "membershipId", "grantKey", "status", "issuer", "subject", "resource", "clientId", "authorizationGeneration", "capabilities", "expiresAt", "lock", "createdAt", "updatedAt"], properties: { userId: uuid, membershipId: uuid, grantKey: str, status: enumeration("ACTIVE", "REVOKED"), issuer: str, subject: str, resource: str, clientId: str, authorizationGeneration: str, capabilities: { bsonType: "array", minItems: 1, uniqueItems: true, items: enumeration("mcp:read", "mcp:draft") }, expiresAt: when, lock: { bsonType: "int", minimum: 0 }, revokedAt: when, createdAt: when, updatedAt: when }, indexes: [{ key: { orgId: 1, grantKey: 1 }, unique: true }] },
 };
 
 const businessDate = { bsonType: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" };
@@ -51,6 +51,10 @@ const extra: Record<string, Document> = {
   deadline_snapshots: { policyVersion: named, basis: enumeration("DISPATCH_DATE", "WORKSHOP_RECEIPT_DATE", "UNKNOWN") },
 };
 const extraIndexes: Record<string, IndexDescription[]> = {
+  challans: [{ key: { orgId: 1, lifecycle: 1, _id: 1 } }, { key: { orgId: 1, workshopId: 1, lifecycle: 1, _id: 1 } }, { key: { orgId: 1, referenceNumber: 1, fiscalYear: 1 } }],
+  workshops: [{ key: { orgId: 1, status: 1, _id: 1 } }],
+  discrepancies: [{ key: { orgId: 1, status: 1, _id: 1 } }, { key: { orgId: 1, workshopId: 1, _id: 1 } }],
+  challan_line_positions: [{ key: { orgId: 1, lifecycle: 1, _id: 1 } }, { key: { orgId: 1, workshopId: 1, lifecycle: 1, _id: 1 } }, { key: { orgId: 1, lifecycle: 1, outstandingTotal: 1, _id: 1 } }],
   mcp_grants: [{ key: { orgId: 1, userId: 1, status: 1 } }],
   workshop_access_grants: [{ key: { orgId: 1, challanId: 1, revokedAt: 1 } }],
   material_movement_events: [{ key: { orgId: 1, challanId: 1, lineId: 1, recordedAt: 1 } }],
