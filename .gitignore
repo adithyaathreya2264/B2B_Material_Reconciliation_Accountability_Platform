@@ -1,14 +1,43 @@
+# Dependencies
 node_modules/
+
+# Next.js and build output
 .next/
 out/
 dist/
-coverage/
+next-env.d.ts
+*.tsbuildinfo
+
+# Local configuration and credentials (keep the safe example)
 .env*
 !.env.example
+*.pem
+*.key
+
+# Hosting metadata
 .vercel/
-*.tsbuildinfo
-*.log
+
+# Generated test results and browser artifacts
+coverage/
 playwright-report/
 test-results/
-plan_docs/
+blob-report/
+playwright/.cache/
+playwright/.auth/
+/docs/evidence/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
 docs/
+plan_docs/

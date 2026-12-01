@@ -7,8 +7,8 @@
     "node": ">=24.11.0 <25"
   },
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "next dev --webpack",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
@@ -24,7 +24,10 @@
     "test:api": "node scripts/test-foundation.mjs api",
     "test:workflows": "node scripts/test-foundation.mjs workflows",
     "test:http": "node scripts/test-foundation.mjs http",
-    "test:ui": "node scripts/test-ui.mjs"
+    "test:ui": "node scripts/test-ui.mjs",
+    "test:mcp": "node scripts/test-foundation.mjs mcp",
+    "test:reporting": "node scripts/test-foundation.mjs reporting",
+    "db:reporting:preview": "node --env-file=.env.local --import tsx scripts/db/rebuild-reporting.ts"
   },
   "dependencies": {
     "@clerk/mcp-tools": "1.0.0",
@@ -40,6 +43,7 @@
   },
   "devDependencies": {
     "@clerk/backend": "3.33.1",
+    "@modelcontextprotocol/client": "2.4.0",
     "@playwright/test": "1.65.1",
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "26.6.11",
