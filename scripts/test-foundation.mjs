@@ -12,10 +12,11 @@ const env = { ...process.env, TEST_RUNTIME_MONGODB_URI: runtime.MONGODB_URI, TES
 delete env.MIGRATION_MONGODB_URI;
 mkdirSync("docs/evidence", { recursive: true });
 const mode = process.argv[2] ?? "foundation";
-const suites = { foundation: ["tests/foundation.integration.test.ts", "foundation-tests"], regression: ["tests/platform.integration.test.ts", "platform-tests"], api: ["tests/material-api.integration.test.ts", "material-api-tests"], workflows: ["tests/material-workflows.integration.test.ts", "material-workflow-tests"], http: ["tests/workshop-http.integration.test.ts", "workshop-http-tests"] };
+const suites = { restart: ["tests/restart.integration.test.ts", "restart-tests"], reporting: ["tests/reporting.integration.test.ts", "reporting-tests"], mcp: ["tests/mcp-business.integration.test.ts", "mcp-business-tests"], foundation: ["tests/foundation.integration.test.ts", "foundation-tests"], regression: ["tests/platform.integration.test.ts", "platform-tests"], api: ["tests/material-api.integration.test.ts", "material-api-tests"], workflows: ["tests/material-workflows.integration.test.ts", "material-workflow-tests"], http: ["tests/workshop-http.integration.test.ts", "workshop-http-tests"] };
 if (!suites[mode]) throw new Error("Unknown database test suite.");
 const [file, label] = suites[mode];
-const output = `docs/evidence/${label}.json`;
-const child = spawn(process.execPath, ["node_modules/vitest/vitest.mjs", "run", file, "--reporter=default", "--reporter=json", `--outputFile=${output}`], { env, stdio: "inherit" });
+const filters = process.argv.slice(3);
+const output = `docs/evidence/${label}${filters.length ? "-targeted" : ""}.json`;
+const child = spawn(process.execPath, ["node_modules/vitest/vitest.mjs", "run", file, ...filters, "--reporter=default", "--reporter=json", `--outputFile=${output}`], { env, stdio: "inherit" });
 child.on("error", () => { console.error("Unable to start foundation tests."); process.exitCode = 1; });
 child.on("exit", code => { process.exitCode = code ?? 1; });

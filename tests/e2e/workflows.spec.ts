@@ -3,14 +3,20 @@ import { createClerkClient } from "@clerk/backend";
 import { randomBytes, randomUUID } from "node:crypto";
 import { cleanupUiIdentity } from "../helpers/ui-cleanup";
 import { MongoClient } from "mongodb";
+import { verifyProviderOAuth } from "../helpers/provider-oauth";
 
 const run = randomUUID(), clerk = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
 let userId: string, manufacturer: BrowserContext, app: Page;
 const reference = `UI-${run.slice(0, 8)}`, workshopName = `UI workshop ${run.slice(0, 8)}`;
 let workshopId: string;
+let fixturePassword: string;
 let checkedDialogKeyboard = false;
 type FrontendClerk = { loaded: boolean; client: { signIn: { create(input: { strategy: "ticket"; ticket: string }): Promise<{ status: string; createdSessionId: string }> } }; setActive(input: { session: string }): Promise<void> };
 
+async function navigateShared(page: Page, url: string) {
+  try { await page.goto(url); } catch { throw new Error("Unable to open the synthetic workshop link; capability URL omitted."); }
+  await expect.poll(() => /^\/w\/[\da-f-]+$/.test(new URL(page.url()).pathname) && new URL(page.url()).hash === "").toBe(true);
+}
 async function confirm(page: Page, form: Locator) {
   await form.locator('button[type="submit"]').click();
   const dialog = page.getByRole("dialog"); await expect(dialog).toBeVisible();
@@ -43,12 +49,13 @@ async function activeFixture(page: Page, options: { quantity?: string; unit?: st
 }
 test.beforeAll(async ({ browser }) => {
   test.setTimeout(180000);
-  const user = await clerk.users.createUser({ emailAddress: [`mrap-${run}+clerk_test@example.com`], password: `A!8${randomBytes(24).toString("base64url")}`, firstName: "Synthetic", lastName: "UI tester", privateMetadata: { fixtureRun: run } });
+  fixturePassword = `A!8${randomBytes(24).toString("base64url")}`;
+  const user = await clerk.users.createUser({ emailAddress: [`mrap-${run}+clerk_test@example.com`], password: fixturePassword, firstName: "Synthetic", lastName: "UI tester", privateMetadata: { fixtureRun: run } });
   userId = user.id;
   const testing = await clerk.testingTokens.createTestingToken();
   manufacturer = await browser.newContext(); app = await manufacturer.newPage();
   // Clerk's documented testing token bypasses bot challenges, not application authorization.
-  await manufacturer.route("https://**.clerk.accounts.dev/**", async route => { const url = new URL(route.request().url()); url.searchParams.set("__clerk_testing_token", testing.token); await route.continue({ url: url.toString() }); });
+  await manufacturer.route("https://**.clerk.accounts.dev/**", async route => { const url = new URL(route.request().url()); url.searchParams.set("__clerk_testing_token", testing.token); await route.continue({ url: url.toString() }).catch(() => route.abort().catch(() => undefined)); });
   await app.goto("/sign-in");
   await app.waitForFunction(() => (window as unknown as { Clerk: FrontendClerk }).Clerk?.loaded);
   const ticket = await clerk.signInTokens.createSignInToken({ userId, expiresInSeconds: 300 });
@@ -123,8 +130,8 @@ test("E2E-03–05: independent mobile workshop and manufacturer complete the per
   const shareUrl = await app.getByLabel("Workshop access link", { exact: true }).inputValue();
   const independent = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }), workshop = await independent.newPage();
   try {
-    await workshop.goto(shareUrl); await expect(workshop).toHaveURL(/\/w\/[\da-f-]+$/); const portalPath = new URL(workshop.url()).pathname;
-    expect(workshop.url()).not.toContain("#"); expect(await independent.cookies()).not.toEqual(expect.arrayContaining([expect.objectContaining({ name: "__session" })]));
+    await navigateShared(workshop, shareUrl); const portalPath = new URL(workshop.url()).pathname;
+    expect(new URL(workshop.url()).hash === "").toBe(true); expect((await independent.cookies()).some(cookie => cookie.name === "__session")).toBe(false);
     await expect(workshop.locator("body")).not.toContainText("PRIVATE UI FINANCE NOTE"); await expect(workshop.locator("body")).not.toContainText("₹");
     const ack = workshop.getByRole("form", { name: "Record acknowledgement", exact: true });
     await ack.getByLabel("Your name").fill("Workshop operator"); await ack.getByLabel("Actual received date").fill("2026-11-01"); await ack.getByLabel("Actual received quantity", { exact: false }).fill("500"); await confirm(workshop, ack);
@@ -162,7 +169,7 @@ test("E2E-05/07: zero inspections, explanations, corrections and whole-receipt a
   const f = await activeFixture(app, { quantity: "100", value: "0" });
   const independent = await browser.newContext({ viewport: { width: 390, height: 844 } }), workshop = await independent.newPage();
   try {
-    await workshop.goto(f.shareUrl); await expect(workshop).toHaveURL(/\/w\/[\da-f-]+$/);
+    await navigateShared(workshop, f.shareUrl);
     const portalPath = new URL(workshop.url()).pathname;
     const ack = workshop.getByRole("form", { name: "Record acknowledgement", exact: true });
     await ack.getByLabel("Your name").fill("Counter"); await ack.getByLabel("Actual received date").fill("2026-11-01"); await ack.getByLabel("Actual received quantity", { exact: false }).fill("0"); await ack.getByLabel("Notes", { exact: false }).fill("Nothing counted initially"); await confirm(workshop, ack);
@@ -229,4 +236,32 @@ test("E2E-02 UI portion/07: persisted MCP-provenance draft stays editable, mixed
   await app.getByRole("button", { name: "Save draft", exact: true }).click(); await expect(app).toHaveURL(new RegExp(`/challans/${draft.challanId}$`)); await confirm(app, app.getByRole("form", { name: "Confirm dispatch", exact: true }));
   const positions = app.locator("#positions .panel"); await expect(positions.nth(0)).toContainText("500 PCS"); await expect(positions.nth(0)).toContainText("Not valued"); await expect(positions.nth(1)).toContainText("2.125 KG"); await expect(positions.nth(1)).toContainText("₹0.00");
   await app.goto("/deadlines"); const exempt = app.locator("tr").filter({ hasText: "Exempt weight" }); await expect(exempt).toContainText("NOT APPLICABLE"); const unverified = app.locator("tr").filter({ hasText: "Unvalued pieces" }); await expect(unverified).toContainText("REQUIRES REVIEW");
+});
+
+test("OAuth provider fixture verifies PKCE, official protocol discovery and negative token boundaries", async () => {
+  await verifyProviderOAuth(app, clerk, run, `mrap-${run}+clerk_test@example.com`, fixturePassword, userId);
+});
+
+test("SEC: stored markup is inert, browser logout denies access, and a real expired Clerk token is rejected", async () => {
+  const literal = `<img src=x onerror="window.__mrapInjected=true">`;
+  await api(app, "workshops", { name: literal, processingType: "Synthetic security fixture" });
+  const navigation = await app.goto("/workshops");
+  await expect(app.getByRole("link", { name: literal, exact: true })).toBeVisible();
+  await expect(app.locator('img[src="x"]')).toHaveCount(0);
+  expect(await app.evaluate(() => Boolean((window as unknown as { __mrapInjected?: boolean }).__mrapInjected))).toBe(false);
+  const policy = navigation!.headers()["content-security-policy"];
+  expect(policy).toContain("frame-ancestors 'none'"); expect(policy).toContain("'strict-dynamic'");
+  expect(navigation!.headers()["referrer-policy"]).toBe("no-referrer");
+  const token = await app.evaluate(async () => (window as unknown as { Clerk: { session: { getToken(input: { skipCache: boolean }): Promise<string> } } }).Clerk.session.getToken({ skipCache: true }));
+  const sessionRequest = () => fetch("http://localhost:3000/api/v1/me", { headers: { Authorization: `Bearer ${token}`, Origin: "http://localhost:3000" }, signal: AbortSignal.timeout(20000) });
+  expect((await sessionRequest()).status).toBe(200);
+  const expiry = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).exp as number;
+  await app.evaluate(async () => (window as unknown as { Clerk: { signOut(): Promise<void> } }).Clerk.signOut());
+  expect((await app.request.get("/api/v1/me")).status()).toBe(401);
+  await app.goto("/dashboard"); await expect(app).toHaveURL(/\/sign-in(?:[/?]|$)/);
+  const remaining = expiry * 1000 - Date.now() + 6000;
+  expect(remaining <= 70000).toBe(true);
+  if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
+  const expired = await sessionRequest(); expect(expired.status).toBe(401);
+  expect(expired.headers.get("cache-control")).toBe("no-store");
 });
