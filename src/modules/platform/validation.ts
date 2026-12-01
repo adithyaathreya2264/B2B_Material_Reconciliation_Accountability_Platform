@@ -37,5 +37,5 @@ export const returnRevisionInput = z.object({ expectedRevision: revision, previo
   if (value.action === "WITHDRAWAL" && value.reportedQuantity !== undefined && !/^0(?:\.0+)?$/.test(value.reportedQuantity)) ctx.addIssue({ code: "custom", path: ["reportedQuantity"], message: "A withdrawal cannot carry a positive reported quantity." });
 });
 export const investigationInput = z.object({ expectedRevision: revision, action: z.enum(["START_REVIEW", "ADD_NOTE", "EXPLAIN"]), note: reason }).strict();
-export const metadataCorrectionInput = z.object({ expectedRevision: revision, unitMaterialValue: decimal.nullable().optional(), category: z.enum(["INPUT", "CAPITAL_GOOD", "EXEMPT", "UNCLASSIFIED"]).optional(), reason }).strict();
+export const metadataCorrectionInput = z.object({ expectedRevision: revision, unitMaterialValue: decimal.nullable().optional(), category: z.enum(["INPUT", "CAPITAL_GOOD", "EXEMPT", "UNCLASSIFIED"]).optional(), dispatchDate: date.optional(), expectedReturnDate: date.nullable().optional(), reason }).strict();
 export function businessToday(): string { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); }

@@ -41,11 +41,16 @@ export function foldEvidence(line: MaterialLine, movements: Movement[], acknowle
   const effectiveReceipts = [...receipts.values()].sort((a, b) => a.id.localeCompare(b.id)).map(r => ({ ...r, accepted: decimalString(r.accepted, 3), rejected: decimalString(r.rejected, 3) }));
   const reportEvidence = [...effectiveReports.values()].sort((a, b) => a.reportGroupId.localeCompare(b.reportGroupId)).map(r => {
     const inspection = ordered(inspections.filter(i => i.reportGroupId === r.reportGroupId)).at(-1);
+    const inspectedReport = inspection && reports.find(prior => prior._id === inspection.reportRevisionId && prior.reportGroupId === r.reportGroupId);
+    // A reference/name/note edit does not change the goods counted. Keep the
+    // exact inspected revision for attribution while comparing its material basis.
+    const sameBasis = inspectedReport && inspectedReport.revisionKind !== "WITHDRAWAL" && r.revisionKind !== "WITHDRAWAL" &&
+      scaled(inspectedReport.claimedQty) === scaled(r.claimedQty) && inspectedReport.returnDispatchDate === r.returnDispatchDate;
     return { id: r.reportGroupId, quantity: r.claimedQty.toString(), withdrawn: r.revisionKind === "WITHDRAWAL",
-      inspectionComplete: inspection?.reportRevisionId === r._id && inspection.inspectionState === "COMPLETE",
+      inspectionComplete: Boolean(sameBasis && inspection?.inspectionState === "COMPLETE"),
       explicitlyDisputed: inspection?.explicitlyDisputed ?? false, revisionId: r._id, revision: r.revision,
       returnDispatchDate: r.returnDispatchDate, returnReference: r.returnReference, declaredRepName: r.declaredRepName,
-      inspectionState: inspection?.inspectionState ?? "INCOMPLETE", inspectionStale: Boolean(inspection && inspection.reportRevisionId !== r._id) };
+      inspectionState: inspection?.inspectionState ?? "INCOMPLETE", inspectionStale: Boolean(inspection && !sameBasis), inspectedRevisionId: inspection?.reportRevisionId };
   });
   if (!line.unit) throw new Error("Confirmed line has no unit.");
   const position = reconcileLine({ lineId: line._id, unit: line.unit, dispatched: decimalString(dispatched, 3),
@@ -56,14 +61,10 @@ export function foldEvidence(line: MaterialLine, movements: Movement[], acknowle
     dispatchTipId: latest(movements.filter(e => e.lineId === line._id && e.kind.startsWith("DISPATCH")))?._id };
 }
 export async function loadEvidence(repo: Repository, challan: Challan) {
-  const filter = { challanId: challan._id };
-  // MongoDB does not support parallel operations on the same transaction session.
-  const lines = await repo.find("challan_lines", filter);
-  const movements = await repo.find("material_movement_events", filter);
-  const acknowledgements = await repo.find("workshop_acknowledgements", filter);
-  const reports = await repo.find("workshop_return_reports", filter);
-  const inspections = await repo.find("receipt_inspections", filter);
-  const allocations = await repo.find("receipt_allocations", filter);
+  // One server-side aggregate reads the scoped histories in the transaction's
+  // snapshot; this avoids six serial network round trips without parallel use
+  // of a MongoDB transaction session.
+  const { lines, movements, acknowledgements, reports, inspections, allocations } = await repo.evidence(challan._id);
   return { lines, movements, acknowledgements, reports, inspections, allocations,
     effective: challan.lifecycle === "DRAFT" || challan.lifecycle === "CANCELLED" ? [] : lines.map(line => ({ line, ...foldEvidence(line, movements, acknowledgements, reports, inspections, allocations) })) };
 }

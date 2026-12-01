@@ -16,6 +16,7 @@ export function numbering(reference: string, challanDate: string) {
   return { referenceNumber, fiscalYear: `${year}-${year + 1}` };
 }
 export const actorInput = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("MCP"), userId: z.uuid(), membershipId: z.uuid(), orgId: z.uuid(), grantId: z.uuid(), issuer: z.url().max(2048), subject: text(200), resource: z.url().max(2048), clientId: text(2048), authorizationGeneration: text(200) }).strict(),
   z.object({ kind: z.literal("MANUFACTURER"), userId: z.uuid(), membershipId: z.uuid(), orgId: z.uuid() }).strict(),
   z.object({ kind: z.literal("WORKSHOP"), grantId: z.uuid(), orgId: z.uuid(), challanId: z.uuid(), workshopId: z.uuid() }).strict(),
 ]);

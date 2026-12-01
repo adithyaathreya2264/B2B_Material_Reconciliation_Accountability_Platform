@@ -1,5 +1,7 @@
 import type { Decimal128 } from "mongodb";
 import type { Unit } from "../materials/domain/decimal";
+import type { reconcileLine } from "../reconciliation/domain/reconcile";
+import type { deadlineAssessment } from "./deadlines";
 export type Base = { _id: string; orgId: string };
 export type Profile = { name: string; ownerName?: string; phone?: string; gstin?: string; address?: string };
 export type Organization = Base & Profile & { businessTimezone: string; createdAt: Date; updatedAt: Date };
@@ -22,18 +24,20 @@ export type Inspection = EventBase & { reportGroupId: string; reportRevisionId: 
 export type Allocation = EventBase & { rootEventId: string; reportGroupId: string; action: "LINK" | "UNLINK" };
 export type Grant = Base & { challanId: string; workshopId: string; tokenDigestSha256: string; allowedOps: string[]; expiresAt: Date; revokedAt: Date | null; createdAt: Date; createdByUserId: string; lock: number };
 export type Audit = Base & { actorKind: string; actorId: string; action: string; targetType: string; targetId: string; challanId?: string; metadata: Record<string, unknown>; recordedAt: Date };
-export type Discrepancy = Base & { challanId: string; workshopId: string; lineId: string; fingerprint: string; family: string; quantity: string; estimatedValue: string | null; status: "OPEN" | "UNDER_REVIEW" | "EXPLAINED" | "RECONCILED" | "REOPENED"; condition: "ACTIONABLE" | "CLEARED" | "PENDING_REVIEW"; evidenceHash: string; createdAt: Date; updatedAt: Date };
+export type Discrepancy = Base & { challanId: string; workshopId: string; lineId: string; fingerprint: string; family: string; quantity: string; estimatedValue: string | null; status: "OPEN" | "UNDER_REVIEW" | "EXPLAINED" | "RECONCILED" | "REOPENED"; condition: "ACTIONABLE" | "CLEARED" | "PENDING_REVIEW"; evidenceHash: string; semanticVersion?: 2; createdAt: Date; updatedAt: Date };
 export type DiscrepancyEvent = Base & { challanId: string; discrepancyId: string; status: string; note: string; actorKind: string; actorId: string; evidence?: Record<string, unknown>; recordedAt: Date };
-export type Position = Base & { challanId: string; unit: Unit; dispatchedTotal: Decimal128; acceptedTotal: Decimal128; rejectedTotal: Decimal128; outstandingTotal: Decimal128; workshopAckQty: Decimal128 | null; workshopClaimedTotal: Decimal128; workshopPositionState: string; projectionVersion: number; updatedAt: Date };
+export type Position = Base & { challanId: string; unit: Unit; dispatchedTotal: Decimal128; acceptedTotal: Decimal128; rejectedTotal: Decimal128; outstandingTotal: Decimal128; workshopAckQty: Decimal128 | null; workshopClaimedTotal: Decimal128; workshopPositionState: string; projectionVersion: number; updatedAt: Date; current?: ReturnType<typeof reconcileLine>; workshopId?: string; lifecycle?: Challan["lifecycle"]; reference?: string | null; materialName?: string | null; unitMaterialValue?: string | null; dispatchDate?: string | null; expectedReturnDate?: string | null; deadlines?: ReturnType<typeof deadlineAssessment>[] };
 export type Idempotency = Base & { actorScopeKey: string; commandType: string; idempotencyKey: string; payloadHash: string; status: "COMMITTED"; result: Record<string, unknown>; createdAt: Date };
-export type Deadline = Base & { challanId: string; policyVersion: string; applicability: string; basis: string; evaluatedAt: Date };
+export type Deadline = Base & { challanId: string; policyVersion: string; applicability: string; basis: string; evaluatedAt: Date; before?: unknown[]; after?: unknown[]; reason?: string };
+export type McpGrant = Base & { userId: string; membershipId: string; grantKey: string; status: "ACTIVE" | "REVOKED"; issuer: string; subject: string; resource: string; clientId: string; authorizationGeneration: string; capabilities: ("mcp:read" | "mcp:draft")[]; expiresAt: Date; lock: number; createdAt: Date; updatedAt: Date; revokedAt?: Date };
 export interface Collections {
   organizations: Organization; users: User; memberships: Membership; workshops: Workshop;
   challans: Challan; challan_lines: MaterialLine; material_movement_events: Movement;
   workshop_acknowledgements: Acknowledgement; workshop_return_reports: Report;
   receipt_inspections: Inspection; receipt_allocations: Allocation; workshop_access_grants: Grant;
   audit_events: Audit; discrepancies: Discrepancy; discrepancy_events: DiscrepancyEvent;
-  challan_line_positions: Position; idempotency_records: Idempotency; deadline_snapshots: Deadline;
+  challan_line_positions: Position; idempotency_records: Idempotency; deadline_snapshots: Deadline; mcp_grants: McpGrant;
 }
 export type Actor = { kind: "MANUFACTURER"; userId: string; membershipId: string; orgId: string } |
+  { kind: "MCP"; userId: string; membershipId: string; orgId: string; grantId: string; issuer: string; subject: string; resource: string; clientId: string; authorizationGeneration: string } |
   { kind: "WORKSHOP"; grantId: string; orgId: string; challanId: string; workshopId: string };
